@@ -1574,5 +1574,157 @@ extern "C" void OnControlModeChange(bool enable) {
             app.SetDeviceState(kDeviceStateIdle);
         }
         // 屏幕：表情 → 恢复待机时钟
+        display->SetAnimatedEmotionMode(false);
+        display->SetEmotion("neutral");
+        display->ShowClock(true);
+        // 退出遥控 → 回到省电档（省电只在"人在开车"时让路）
+        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+    }
+}
+
+// ────────────────────────────────────────────────────────────────────────
+//  WebServer "接线修正" 钩子：保存 swap_lr / inv_l / inv_r 到 NVS
+//   motor 自身 invert/swap flag 已由 web_server 直接调弱符号立即生效
+//   本函数只负责把同一组值持久化，重启不丢
+// ────────────────────────────────────────────────────────────────────────
+extern "C" void OnMotorCalibChanged(bool swap_lr, bool inv_l, bool inv_r) {
+    // 持久化到 m_* 键（motor_controller 专用，与 4 象限配置完全独立）
+    //   motor 自身的 flag 已由 web_server 直接调 SetMotor* 弱符号立即生效
+    Settings settings("motor_config", true);
+    settings.SetBool("m_swap", swap_lr);
+    settings.SetBool("m_inv_l", inv_l);
+    settings.SetBool("m_inv_r", inv_r);
+    ESP_LOGW("Application", "Motor calib persisted: m_swap=%d m_inv_l=%d m_inv_r=%d", swap_lr, inv_l, inv_r);
+}
+
+// ──────────────────────────────────────────────────────────────────────
+extern "C" int GetGlobalMaxSpeedPct() {
+    return Application::GetInstance().GetGlobalMaxSpeedPercent();
+}
+
+extern "C" void OnGlobalMaxSpeedChanged(int pct) __attribute__((weak));
+
+extern "C" void SetGlobalMaxSpeedPct(int pct) {
+    Application::GetInstance().SetGlobalMaxSpeedPercent(pct);
+}
+
+// 全局速度上限（网页「🐢 速度」滑条）—— 写 NVS，断电保持
+void Application::SetGlobalMaxSpeedPercent(int pct) {
+    if (pct < 30) pct = 30;
+    if (pct > 100) pct = 100;
+    // 值没变就别写 NVS：网页滑条拖动时前端已做防抖，但页面重连/多标签
+    //   仍可能重复下发同一个值，而每次 nvs_commit 都是一次 flash 操作
+    //   （擦写期间整个核停顿）—— 遥控进行中撞上就是一次明显的卡顿。
+    if (pct == motor_action_config_.max_speed_percent) return;
+    motor_action_config_.max_speed_percent = pct;
+    // 同步给电机层（汇流点限速），这样连探索模式的硬编码动作也受控
+    if (OnGlobalMaxSpeedChanged) OnGlobalMaxSpeedChanged(pct);
+    Settings settings("motor_config", true);
+    settings.SetInt("max_spd", pct);
+    ESP_LOGI(TAG, "全局速度上限设为 %d%%（已写入 NVS）", pct);
+}
+
+void Application::LoadMotorActionConfig() {
+    Settings settings("motor_config", true);
+
+    // 同步到 motor 自身的 invert/swap flag（弱符号 — 文件顶部声明）
+
+    motor_action_config_.forward_duration_ms = settings.GetInt("forward_ms", 5000);
+    motor_action_config_.backward_duration_ms = settings.GetInt("backward_ms", 5000);
+    motor_action_config_.left_turn_duration_ms = settings.GetInt("left_turn_ms", 600);
+    motor_action_config_.right_turn_duration_ms = settings.GetInt("right_turn_ms", 600);
+    motor_action_config_.spin_duration_ms = settings.GetInt("spin_ms", 2500);
+    motor_action_config_.wiggle_duration_ms = settings.GetInt("wiggle_ms", 600);
+    motor_action_config_.dance_duration_ms = settings.GetInt("dance_ms", 1500);
+    motor_action_config_.quick_forward_duration_ms = settings.GetInt("quick_fwd_ms", 5000);
+    motor_action_config_.quick_backward_duration_ms = settings.GetInt("quick_bwd_ms", 5000);
+    motor_action_config_.default_speed_percent = settings.GetInt("def_speed_pct", 100);
+    motor_action_config_.max_speed_percent = settings.GetInt("max_spd", 100);
+    // ⚠️ 从 NVS 直接恢复出来的值**不会**经过 SetGlobalMaxSpeedPercent()，
+    //   于是电机层（ApplyTarget 汇流点）仍是默认 100% —— 开机后到用户第一次
+    //   拖滑条之前，限速形同不存在。这里补一次同步。
+    //   此时 Application 已构造完成，回调是安全的（board 初始化阶段不行，
+    //   那里调 GetGlobalMaxSpeedPct() 会循环依赖卡死启动）。
+    if (OnGlobalMaxSpeedChanged) {
+        OnGlobalMaxSpeedChanged(motor_action_config_.max_speed_percent);
+    }
+    // 打印实际生效的全局速度上限（NVS 里持久化的值）。
+    //   ⚠️ 这是排查"动作怎么这么慢"的第一手信息：滑块值是从 NVS 恢复的，
+    //     上一轮拖到 30% 后断电也还在 30%，所有动作（含语音"前进"）都会被
+    //     乘上它。看到这里不是 100 就说明滑条位置低，不是代码问题。
+
+    motor_action_config_.swap_lr = settings.GetBool("swap_lr", false);
+    motor_action_config_.invert_left = settings.GetBool("inv_l", false);
+    motor_action_config_.invert_right = settings.GetBool("inv_r", false);
+
+    // 电机自身接线修正（网页"接线修正"面板写入的 m_* 键）
+    //   注意：这是独立于上面 swap_lr/inv_l/inv_r 的一套配置！
+    //   上面那套只作用于 Application 4 象限路径（direction=1右转/2后退/3左转/4前进）；
+    //   m_* 这套只作用于 motor_controller（web 按钮/摇杆/MCP/表情动作）。
+    //   两套语义不同（4 象限的"1"是右转，motor 的"1"是前进），绝不能互相同步！
+    bool m_swap  = settings.GetBool("m_swap", false);
+    bool m_inv_l = settings.GetBool("m_inv_l", false);
+    bool m_inv_r = settings.GetBool("m_inv_r", false);
+    if (SetMotorInvertLeft)  SetMotorInvertLeft(m_inv_l);
+    if (SetMotorInvertRight) SetMotorInvertRight(m_inv_r);
+    if (SetMotorSwapLr)      SetMotorSwapLr(m_swap);
+    ESP_LOGI(TAG, "  电机接线修正(m_*): swap=%d inv_l=%d inv_r=%d", m_swap, m_inv_l, m_inv_r);
+
+    ESP_LOGI(TAG, "加载电机动作配置:");
+    ESP_LOGI(TAG, "  前进时间: %d ms", motor_action_config_.forward_duration_ms);
+    ESP_LOGI(TAG, "  后退时间: %d ms", motor_action_config_.backward_duration_ms);
+    ESP_LOGI(TAG, "  左转时间: %d ms", motor_action_config_.left_turn_duration_ms);
+    ESP_LOGI(TAG, "  右转时间: %d ms", motor_action_config_.right_turn_duration_ms);
+    ESP_LOGI(TAG, "  转圈时间: %d ms", motor_action_config_.spin_duration_ms);
+    ESP_LOGI(TAG, "  摆动时间: %d ms", motor_action_config_.wiggle_duration_ms);
+    ESP_LOGI(TAG, "  跳舞时间: %d ms", motor_action_config_.dance_duration_ms);
+    ESP_LOGI(TAG, "  快速前进时间: %d ms", motor_action_config_.quick_forward_duration_ms);
+    ESP_LOGI(TAG, "  快速后退时间: %d ms", motor_action_config_.quick_backward_duration_ms);
+    ESP_LOGI(TAG, "  默认速度: %d%%", motor_action_config_.default_speed_percent);
+    // ⚠️ 滑块值从 NVS 持久化恢复：上一轮拖到 30% 后断电也还在 30%，
+    //   所有动作（含语音"前进"、探索、跳舞）都会被乘上它。
+    //   这里打印出来 —— 看到不是 100 就说明是滑条位置低，不是代码问题。
+    ESP_LOGW(TAG, "  全局速度上限(滑条): %d%%", motor_action_config_.max_speed_percent);
+    ESP_LOGI(TAG, "  接线修正: swap_lr=%d invert_left=%d invert_right=%d",
+             motor_action_config_.swap_lr, motor_action_config_.invert_left, motor_action_config_.invert_right);
+}
+
+void Application::SaveMotorActionConfig() {
+    Settings settings("motor_config", true);
+
+    settings.SetInt("forward_ms", motor_action_config_.forward_duration_ms);
+    settings.SetInt("backward_ms", motor_action_config_.backward_duration_ms);
+    settings.SetInt("left_turn_ms", motor_action_config_.left_turn_duration_ms);
+    settings.SetInt("right_turn_ms", motor_action_config_.right_turn_duration_ms);
+    settings.SetInt("spin_ms", motor_action_config_.spin_duration_ms);
+    settings.SetInt("wiggle_ms", motor_action_config_.wiggle_duration_ms);
+    settings.SetInt("dance_ms", motor_action_config_.dance_duration_ms);
+    settings.SetInt("quick_fwd_ms", motor_action_config_.quick_forward_duration_ms);
+    settings.SetInt("quick_bwd_ms", motor_action_config_.quick_backward_duration_ms);
+    settings.SetInt("def_speed_pct", motor_action_config_.default_speed_percent);
+    settings.SetInt("max_spd", motor_action_config_.max_speed_percent);
+    settings.SetBool("swap_lr", motor_action_config_.swap_lr);
+    settings.SetBool("inv_l", motor_action_config_.invert_left);
+    settings.SetBool("inv_r", motor_action_config_.invert_right);
+
+    ESP_LOGI(TAG, "保存电机动作配置:");
+    ESP_LOGI(TAG, "  前进时间: %d ms", motor_action_config_.forward_duration_ms);
+    ESP_LOGI(TAG, "  后退时间: %d ms", motor_action_config_.backward_duration_ms);
+    ESP_LOGI(TAG, "  左转时间: %d ms", motor_action_config_.left_turn_duration_ms);
+    ESP_LOGI(TAG, "  右转时间: %d ms", motor_action_config_.right_turn_duration_ms);
+    ESP_LOGI(TAG, "  转圈时间: %d ms", motor_action_config_.spin_duration_ms);
+    ESP_LOGI(TAG, "  摆动时间: %d ms", motor_action_config_.wiggle_duration_ms);
+    ESP_LOGI(TAG, "  跳舞时间: %d ms", motor_action_config_.dance_duration_ms);
+    ESP_LOGI(TAG, "  快速前进时间: %d ms", motor_action_config_.quick_forward_duration_ms);
+    ESP_LOGI(TAG, "  快速后退时间: %d ms", motor_action_config_.quick_backward_duration_ms);
+    ESP_LOGI(TAG, "  默认速度: %d%%", motor_action_config_.default_speed_percent);
+    ESP_LOGI(TAG, "  接线修正: swap_lr=%d invert_left=%d invert_right=%d",
+             motor_action_config_.swap_lr, motor_action_config_.invert_left, motor_action_config_.invert_right);
+}
+
+void Application::SetMotorActionConfig(const MotorActionConfig& config) {
+    motor_action_config_ = config;
+    SaveMotorActionConfig();
+}
 
 
