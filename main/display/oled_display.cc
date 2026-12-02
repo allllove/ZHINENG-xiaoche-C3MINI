@@ -644,10 +644,10 @@ void OledDisplay::RenderTextIdle() {
 void OledDisplay::RenderClock() {
     Clear();
 
-    // 开机/联网阶段：文字 2x 放大并居中（原来 6x8 小字挤在左上角，几乎看不清）
+    // 开机/联网阶段：文字 2x 放大并居中
     if (!wifi_connected_) {
         const char* t = "WiFi...";
-        int tw = (int)strlen(t) * 6 * 2;                  // 2x 缩放后的宽度
+        int tw = (int)strlen(t) * 6 * 2;
         DrawStringScaled((kWidth - tw) / 2, 24, t, 2, true);
         return;
     }
@@ -666,16 +666,52 @@ void OledDisplay::RenderClock() {
     char buf[32];
 
     RenderStatusBar();
+    DrawHLine(0, 12, kWidth, true);        // 顶部分隔线
 
-    // 顶部分隔线 — y=12
-    DrawHLine(0, 12, kWidth, true);
-
-    // 第二行：大号 HH:MM（3x 缩放 → 每字符 18px 宽、约 21px 高）
-    //   5 字符 × 18 = 90 px 宽，居中 x=19；y=27 → 墨迹落到约 48
-    // ⚠️ 不显示秒，只刷一次/分钟
+    // ── 大字时间：3x，5 字符 × 18 = 90px，居中 x=19，y=24 ──
     snprintf(buf, sizeof(buf), "%02d:%02d", tm.tm_hour, tm.tm_min);
-    int time_w = 5 * 6 * 3;
-    DrawStringScaled((kWidth - time_w) / 2, 27, buf, 3, true);
+    DrawStringScaled((kWidth - 5 * 6 * 3) / 2, 24, buf, 3, true);
+
+    // ── 左下：昼夜图标（6:00–17:59 太阳，其余月亮）──
+    const int icon_x = 10, bar_y = 54;
+    if (tm.tm_hour >= 6 && tm.tm_hour < 18) {
+        DrawEllipseFill(icon_x, bar_y, 3, 3);             // 日面
+        for (int d = 5; d <= 6; ++d) {                     // 8 根光芒
+            SetPixel(icon_x + d, bar_y, true);
+            SetPixel(icon_x - d, bar_y, true);
+            SetPixel(icon_x, bar_y + d, true);
+            SetPixel(icon_x, bar_y - d, true);
+            SetPixel(icon_x + d, bar_y + d, true);
+            SetPixel(icon_x - d, bar_y - d, true);
+            SetPixel(icon_x + d, bar_y - d, true);
+            SetPixel(icon_x - d, bar_y + d, true);
+        }
+    } else {
+        // 弯月：半径 4 的圆挖掉向右偏 3px 的圆（只取 |dy|<=3，去掉上下尖点）
+        for (int dy = -3; dy <= 3; ++dy) {
+            for (int dx = -3; dx <= 3; ++dx) {
+                if (dx * dx + dy * dy > 16) continue;              // 圆外
+                if ((dx - 3) * (dx - 3) + dy * dy <= 16) continue; // 被挖掉的部分
+                SetPixel(icon_x + dx, bar_y + dy, true);
+            }
+        }
+        SetPixel(icon_x + 5, bar_y - 3, true);                 // 右上角一颗小星
+    }
+
+    // ── 右下：今日 24 格电量条（每格 1 小时，3px 宽 + 1px 间隔）──
+    const int seg_w = 3, x0 = 24;
+    const int cur_fill = (seg_w * tm.tm_min) / 60;
+    for (int i = 0; i < 24; ++i) {
+        int sx = x0 + i * (seg_w + 1);
+        if (i < tm.tm_hour) {
+            DrawFillRect(sx, bar_y, seg_w, 2, true);           // 已过：实格
+        } else if (i == tm.tm_hour) {
+            DrawHLine(sx, bar_y + 1, seg_w, true);             // 当前：底格
+            if (cur_fill > 0) DrawFillRect(sx, bar_y, cur_fill, 2, true);
+        } else {
+            DrawHLine(sx + 1, bar_y + 1, 2, true);             // 未到：两个小点
+        }
+    }
 }
 
 // ----------------------- 整屏信息页 -----------------------
