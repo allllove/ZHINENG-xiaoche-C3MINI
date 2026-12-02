@@ -1424,4 +1424,155 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
 #else
         // Set flag to play popup sound after state changes to listening
         // (PlaySound here would be cleared by ResetDecoder in EnableVoiceProcessing)
+        play_popup_on_listening_ = true;
+        SetListeningMode(aec_mode_ == kAecOff ? kListeningModeAutoStop : kListeningModeRealtime);
+#endif
+    } else if (state == kDeviceStateSpeaking) {
+        Schedule([this]() {
+            AbortSpeaking(kAbortReasonNone);
+        });
+    } else if (state == kDeviceStateListening) {
+        Schedule([this]() {
+            if (protocol_) {
+                protocol_->CloseAudioChannel();
+            }
+        });
+    }
+}
+
+bool Application::CanEnterSleepMode() {
+    if (GetDeviceState() != kDeviceStateIdle) {
+        return false;
+    }
+
+    if (protocol_ && protocol_->IsAudioChannelOpened()) {
+        return false;
+    }
+
+    if (!audio_service_.IsIdle()) {
+        return false;
+    }
+
+    // Now it is safe to enter sleep mode
+    return true;
+}
+
+void Application::SendMcpMessage(std::string payload) {
+    // Always schedule to run in main task for thread safety
+    //   按值 + move：整个链路上 payload 只被"搬"一次，不再复制。
+    //   tools/list 的 payload ~6.5KB，多复制一份就会在 C3 的碎片堆上撞 bad_alloc。
+    Schedule([this, payload = std::move(payload)]() {
+        if (protocol_) {
+            protocol_->SendMcpMessage(payload);
+        }
+    });
+}
+
+void Application::SetAecMode(AecMode mode) {
+    aec_mode_ = mode;
+    Schedule([this]() {
+        auto& board = Board::GetInstance();
+        auto display = board.GetDisplay();
+        switch (aec_mode_) {
+        case kAecOff:
+            audio_service_.EnableDeviceAec(false);
+            display->ShowNotification(Lang::Strings::RTC_MODE_OFF);
+            break;
+        case kAecOnServerSide:
+            audio_service_.EnableDeviceAec(false);
+            display->ShowNotification(Lang::Strings::RTC_MODE_ON);
+            break;
+        case kAecOnDeviceSide:
+            audio_service_.EnableDeviceAec(true);
+            display->ShowNotification(Lang::Strings::RTC_MODE_ON);
+            break;
+        }
+
+        // If the AEC mode is changed, close the audio channel
+        if (protocol_ && protocol_->IsAudioChannelOpened()) {
+            protocol_->CloseAudioChannel();
+        }
+    });
+}
+
+void Application::PlaySound(const std::string_view& sound) {
+    audio_service_.PlaySound(sound);
+}
+
+void Application::ResetProtocol() {
+    Schedule([this]() {
+        // Close audio channel if opened
+        if (protocol_ && protocol_->IsAudioChannelOpened()) {
+            protocol_->CloseAudioChannel();
+        }
+        // Reset protocol
+        protocol_.reset();
+    });
+}
+
+
+// Global function for motor control with duration (used by CompactWifiBoard)
+// Priority levels: 0=low (emotion), 1=medium (speech), 2=high (MCP commands)
+// ⚠️ 改造后不再驱动任何电机。web_server.cc 多处直接调用本符号、且**没有判空**，
+//    必须保留符号（空实现），否则链接失败。语音/表情功能不受影响。
+extern "C" void HandleMotorActionForApplication(int direction, int speed, int duration_ms, int priority) {
+    (void)direction; (void)speed; (void)duration_ms; (void)priority;
+}
+
+// ────────────────────────────────────────────────────────────────────────
+//  WebServer "控制模式" 钩子：禁用 / 恢复对话
+//   enable = true  → 用户在网页按了"控制模式"，要彻底关掉对话
+//                     （停 listening + 关 wake word + 停表情音播放）
+//   enable = false → 退出控制模式，恢复 wake word
+// ────────────────────────────────────────────────────────────────────────
+// 控制模式（网页遥控）是否激活。OnControlModeChange 是 extern "C" 自由函数，
+//   拿不到 this，所以用文件内静态变量记录，供 IsControlModeActive() 查询。
+static bool g_control_mode_active = false;
+
+bool Application::IsControlModeActive() const {
+    return g_control_mode_active;
+}
+
+extern "C" void OnControlModeChange(bool enable) {
+    Application& app = Application::GetInstance();
+    auto& audio = app.GetAudioService();
+    auto display = Board::GetInstance().GetDisplay();
+    g_control_mode_active = enable;
+    if (enable) {
+        ESP_LOGW("Application", "Control mode ON → disable chat (wake word + listening)");
+        // 停当前 listening（如果是 listening 状态）
+        app.StopListening();
+        // 关 wake word
+        audio.EnableWakeWordDetection(false);
+        // 关表情音（避免欢迎语之类）
+        audio.EnableVoiceProcessing(false);
+        // 屏幕：时钟 → 表情画面（遥控时实时变脸，不再是呆板时钟）
+        display->ShowClock(false);
+        display->SetAnimatedEmotionMode(true);
+        display->SetEmotion("happy");
+        // ⚠️ WiFi 省电必须切到 PERFORMANCE(WIFI_PS_NONE)：
+        //   待机默认是 LOW_POWER(WIFI_PS_MAX_MODEM)，STA 只在 DTIM beacon 醒来收包，
+        //   网页每条摇杆报文会被推迟 100~300ms 且抖动 —— 这是遥控"延迟/发飘"的主因，
+        //   设备侧处理其实是同步的（httpd 收到就 Drive，无队列）。
+        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+    } else {
+        ESP_LOGW("Application", "Control mode OFF → re-enable chat");
+        // ⚠️ 真正的根因：DeviceStateMachine::TransitionTo() 对"已是目标状态"
+        //   直接 return true、不触发 NotifyStateChange()（见 device_state_machine.cc
+        //   第 111-114 行）→ HandleStateChangedEvent() 根本不会被调用 →
+        //   idle 分支里那句 EnableWakeWordDetection(true) 永远执行不到。
+        //   而进控制模式只调 StopListening() + EnableWakeWordDetection(false)，
+        //   device_state_ 一直还停在 idle，于是退出时 SetDeviceState(idle) 是空操作。
+        //   症状完全对得上：退出后喊不醒；但点一次"唤醒"（idle→listening，真转换）
+        //   再点一次"退出"（listening→idle，真转换）就恢复了。
+        //   修复：不再依赖状态机"是否真的发生了转换"，这里显式执行 idle 的恢复动作，
+        //   与 HandleStateChangedEvent() 的 kDeviceStateIdle 分支保持一致。
+        audio.EnableVoiceProcessing(false);     // 待机只跑 wake word，不跑 ASR
+        audio.EnableWakeWordDetection(true);    // ← 关键：重新打开唤醒检测
+        // 状态机同步回 idle（若控制期间被推到 listening / speaking）
+        if (app.GetDeviceState() != kDeviceStateIdle) {
+            app.SetDeviceState(kDeviceStateIdle);
+        }
+        // 屏幕：表情 → 恢复待机时钟
+
 
