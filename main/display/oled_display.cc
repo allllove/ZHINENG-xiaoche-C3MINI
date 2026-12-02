@@ -670,22 +670,12 @@ void OledDisplay::RenderClock() {
     // 顶部分隔线 — y=12
     DrawHLine(0, 12, kWidth, true);
 
-    // 中部: 大号 HH:MM (2x 缩放 → 10x14 字 / cell 12x16) — y=22
-    // 5 字符 × 12 cell = 60 px 宽，居中 x=34
-    // ⚠️ 不显示秒，秒要去掉 — 只刷一次/分钟
+    // 第二行：大号 HH:MM（3x 缩放 → 每字符 18px 宽、约 21px 高）
+    //   5 字符 × 18 = 90 px 宽，居中 x=19；y=27 → 墨迹落到约 48
+    // ⚠️ 不显示秒，只刷一次/分钟
     snprintf(buf, sizeof(buf), "%02d:%02d", tm.tm_hour, tm.tm_min);
-    int time_w = 5 * 6 * 2;  // 5 字符 × 6 cell × 2 scale
-    DrawStringScaled((kWidth - time_w) / 2, 22, buf, 2, true);
-
-    // IP 地址 — y=46
-    esp_netif_ip_info_t ip;
-    if (esp_netif_get_ip_info(esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"), &ip) == ESP_OK) {
-        snprintf(buf, sizeof(buf), "IP " IPSTR, IP2STR(&ip.ip));
-    } else {
-        snprintf(buf, sizeof(buf), "IP ---");
-    }
-    int w = (int)strlen(buf) * 6;
-    DrawString6x8((kWidth - w) / 2, 46, buf, true);
+    int time_w = 5 * 6 * 3;
+    DrawStringScaled((kWidth - time_w) / 2, 27, buf, 3, true);
 }
 
 // ----------------------- 整屏信息页 -----------------------
