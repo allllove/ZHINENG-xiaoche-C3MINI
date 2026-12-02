@@ -1274,7 +1274,8 @@ display->SetEmotion("listening");
             break;
         case kDeviceStateSpeaking:
             if (display_mode_ == kDisplayModeEyeOnly) {
-// 眼睛模式：只显示动画眼                display->SetStatus("");
+// 眼睛模式：只显示动画眼                
+                display->SetStatus("");
                 display->SetChatMessage("system", "");
                 display->SetEmotion("happy");
             } else {
