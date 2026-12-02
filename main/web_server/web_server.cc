@@ -1369,4 +1369,541 @@ void WebServer::EndSession() {
     xSemaphoreGive(session_mutex_);     // ← 先放锁
 
     // ② 放锁后再取消定时器。若本函数是由定时器任务自己调进来的，
-    //    CancelSessionTimer() 内部会跳过自杀，于是代码能
+    //    CancelSessionTimer() 内部会跳过自杀，于是代码能继续往下走到 ③。
+    CancelSessionTimer();
+    CancelControlModeTimer();
+
+    // ③ ⚠️ 安全兜底：会话结束 = 客户端失联（锁屏 / 关标签页 / WiFi 断）。
+    //    joy 路径走的是 2 参 Drive()，本身不会自动停，若不显式停车，
+    //    车会保持最后一条非零指令一直全速跑下去。
+    InvokeSteer(0, 0);
+    InvokeMotorControl(0, 0);
+
+    // ④ 放锁后再回调 application 恢复 wake word（回调内含阻塞式 WS 发送）
+    if (had_control) {
+        ESP_LOGI(TAG, "Auto-exit control mode (session ended)");
+        SetControlModeEnabled(false);
+    }
+    if (was_active) {
+        ESP_LOGI(TAG, "Web session ENDED");
+    }
+
+    // ⑤ 推一条锁定消息让前端立即显示锁屏
+    //   原来只有 session_timer_task 到期路径才推，其他调用 EndSession() 的路径
+    //   前端不会立刻锁屏；统一放到这里，与 EndControlMode() 行为一致。
+    const char* expired_msg =
+        "{\"t\":\"state\",\"s\":\"idle\",\"ses\":false,\"now\":0,\"end\":0,\"ctrl\":false,\"ctrl_end\":0}";
+    SendToAllWsClients(expired_msg, strlen(expired_msg));
+}
+
+bool WebServer::IsSessionActive() const {
+    return session_active_;
+}
+
+int64_t WebServer::GetSessionEndMs() const {
+    return session_end_ms_;
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+//  控制模式（按用户要求：进入控制页面后彻底禁用对话）
+//   - 绕过 ws_handler 的 IsSessionActive() 检查
+//   - 5 分钟无活动自动 EndControlMode
+//   - 同时通过弱符号 OnControlModeChange() 通知 application
+//     禁用/启用 wake word detection
+// ════════════════════════════════════════════════════════════════════════════
+
+void WebServer::control_mode_timer_task(void* arg) {
+    WebServer* srv = static_cast<WebServer*>(arg);
+    // 每次有新消息续期 control_mode_last_msg_ms_；本任务 1s 检查一次
+    while (srv->control_mode_) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        int64_t now_ms = esp_timer_get_time() / 1000;
+        if (now_ms - srv->control_mode_last_msg_ms_ >= (int64_t)kSessionDurationMs) {
+            ESP_LOGI(TAG, "Control mode 5 min idle, auto exit");
+            // EndControlMode() 结尾已推过一条 ctrl=false 的锁定消息，此处不重复推
+            srv->EndControlMode();
+            break;
+        }
+    }
+    vTaskDelete(nullptr);
+}
+
+void WebServer::CancelControlModeTimer() {
+    // 同 CancelSessionTimer()：先清句柄、只删别人不删自己。
+    //   控制模式 5 分钟无操作到期 → control_mode_timer_task 自己走 EndControlMode()
+    //   → 调本函数 → 若在这里自杀，session_mutex_ 就永远放不掉。
+    TaskHandle_t h = control_mode_timer_handle_;
+    if (h) {
+        control_mode_timer_handle_ = nullptr;
+        if (h != xTaskGetCurrentTaskHandle()) {
+            vTaskDelete(h);
+        }
+    }
+}
+
+void WebServer::StartControlModeTimerLocked() {
+    CancelControlModeTimer();
+    if (!server_handle_) return;
+    BaseType_t rc = xTaskCreate(control_mode_timer_task, "ws_ctrlmode",
+                                2048, this, 1, &control_mode_timer_handle_);
+    if (rc != pdPASS) {
+        ESP_LOGE(TAG, "Failed to create control mode timer task");
+        control_mode_timer_handle_ = nullptr;
+    }
+}
+
+void WebServer::SetControlModeEnabled(bool enabled) {
+    // 状态变更 → 通知 application（禁用/恢复 wake word + 停 listening）
+    if (OnControlModeChange) OnControlModeChange(enabled);
+}
+
+void WebServer::StartControlMode() {
+    if (!session_mutex_) { ESP_LOGW(TAG, "StartControlMode: no mutex"); return; }
+    xSemaphoreTake(session_mutex_, portMAX_DELAY);
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    control_mode_last_msg_ms_ = now_ms;
+    control_mode_end_ms_      = now_ms + (int64_t)kSessionDurationMs;
+    bool was_active = control_mode_;
+    control_mode_ = true;
+    if (!was_active) {
+        ESP_LOGI(TAG, "Control mode STARTED (5 min) - chat disabled");
+        SetControlModeEnabled(true);
+    } else {
+        ESP_LOGI(TAG, "Control mode RENEWED (5 min)");
+    }
+    StartControlModeTimerLocked();
+    xSemaphoreGive(session_mutex_);
+
+    // 主动推一次 state 让前端立即解锁 + 拿到倒计时
+    // 复用 application 的 JSON 格式（s/idle, ses=原状态, ctrl=1, ctrl_end=倒计时）
+    // 用 uint32 秒（newlib-nano 对 %lld 不友好）
+    uint32_t now_sec = (uint32_t)(now_ms / 1000);
+    uint32_t ctrl_end_sec = (uint32_t)(control_mode_end_ms_ / 1000);
+    uint32_t ses_end_sec = (uint32_t)(session_end_ms_ / 1000);
+    char msg[224];
+    snprintf(msg, sizeof(msg),
+        "{\"t\":\"state\",\"s\":\"idle\",\"ses\":%s,\"now\":%u,\"end\":%u,\"ctrl\":true,\"ctrl_end\":%u}",
+        session_active_ ? "true" : "false",
+        (unsigned)now_sec, (unsigned)ses_end_sec, (unsigned)ctrl_end_sec);
+    SendToAllWsClients(msg, strlen(msg));
+}
+
+void WebServer::EndControlMode() {
+    if (!session_mutex_) return;
+    bool was_active = false;
+
+    // ① 持锁期间**只改状态位**（同 EndSession 的说明）：
+    //    绝不在持锁时回调 application 或 vTaskDelete(自己)。
+    //    控制模式 5 分钟无操作到期这条路径，正是定时器任务自己走进来的，
+    //    一旦自杀 → xSemaphoreGive 执行不到 → session_mutex_ 永久丢失。
+    xSemaphoreTake(session_mutex_, portMAX_DELAY);
+    was_active = control_mode_;
+    control_mode_ = false;
+    control_mode_end_ms_ = 0;
+    xSemaphoreGive(session_mutex_);       // ← 先放锁
+
+    // ② 放锁后取消定时器。若是自己 → CancelControlModeTimer() 跳过自杀，
+    //    代码得以继续往下走（旧代码在这里就"消失"了）。
+    CancelControlModeTimer();
+
+    // ③ ⚠️ 安全兜底：退出控制模式立刻停车。
+    //    joy 走的是 2 参 Drive()，无自动停止；不显式停的话车会照最后一条
+    //    非零指令一直跑（手机锁屏 / 切后台 / 掉线都会触发本函数）。
+    InvokeSteer(0, 0);
+    InvokeMotorControl(0, 0);
+
+    // ④ 放锁后再回调 application（内部含阻塞式 WS 发送，不可持锁调用）
+    if (was_active) {
+        ESP_LOGI(TAG, "Control mode ENDED - chat re-enabled");
+        SetControlModeEnabled(false);
+    }
+
+    // ⑤ 推一条锁定消息让前端立即显示锁屏
+    const char* expired = "{\"t\":\"state\",\"s\":\"idle\",\"ses\":false,\"now\":0,\"end\":0,\"ctrl\":false,\"ctrl_end\":0}";
+    SendToAllWsClients(expired, strlen(expired));
+}
+
+void WebServer::TouchControlMode() {
+    if (!session_mutex_) return;
+    xSemaphoreTake(session_mutex_, portMAX_DELAY);
+    if (control_mode_) {
+        int64_t now_ms = esp_timer_get_time() / 1000;
+        control_mode_last_msg_ms_ = now_ms;
+        control_mode_end_ms_      = now_ms + (int64_t)kSessionDurationMs;
+    }
+    xSemaphoreGive(session_mutex_);
+}
+
+// 遥控自动表情：动作变化才刷（抖动防抖），停车保持
+// 映射到 OledDisplay::SetEmotion 实际支持的 5 种：
+//   前进 happy(笑眼) / 后退 sad(哭眼) / 左转 listening(视线向左) / 右转 thinking(视线向右)
+//   注意：excited/confused/surprised 等 OLED 不认，会落到 neutral → 表情不动
+void WebServer::AutoEmotionForDrive(int steer, int throttle) {
+    const char* e = nullptr;
+    if      (throttle >  15) e = "happy";      // 前进：笑眼
+    else if (throttle < -15) e = "sad";        // 后退：哭眼
+    else if (steer < -15)    e = "listening";  // 左转：视线向左
+    else if (steer >  15)    e = "thinking";   // 右转：视线向右
+    else return;                               // 停车：保持当前表情
+    // ⚠️ 必须真的按时间去抖：这个函数被摇杆帧 25~40Hz 调用，而 SetEmotion 内部
+    //   要抢显示锁（OledDisplay::Lock(100)）+ std::string 堆分配 + 20 多条 strcmp。
+    //   原来注释写"节流 1.5s"但代码只有 strcmp 去重 → 转向在 ±15 附近抖动时
+    //   每秒几十次抢锁，正好和渲染任务推整帧（100kHz 下 92ms）撞车，
+    //   joy 帧在 httpd 里排队 → 遥控发飘。
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if (strcmp(e, last_auto_emotion_) == 0) return;
+    if (now_ms - last_auto_emotion_ms_ < 1200) return;
+    last_auto_emotion_ms_ = now_ms;
+    strncpy(last_auto_emotion_, e, sizeof(last_auto_emotion_) - 1);
+    last_auto_emotion_[sizeof(last_auto_emotion_) - 1] = '\0';
+    SetEmotion(e);
+}
+
+// HTTP handler 共用：检查 session，false 就 503
+//   - 浏览器看到 503 不会重试 30s（不浪费 CPU）
+esp_err_t WebServer::check_session_active(httpd_req_t *req, bool* is_active) {
+    WebServer* server = (WebServer*)req->user_ctx;
+    if (!server) return ESP_FAIL;
+    *is_active = server->IsSessionActive();
+    if (*is_active) return ESP_OK;
+    const char* body = "{\"error\":\"session_locked\",\"hint\":\"say \\\"你好小智\\\" to unlock 5 min\"}";
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);
+    return ESP_FAIL;
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+//  WebSocket 客户端管理
+// ════════════════════════════════════════════════════════════════════════════
+
+void WebServer::AddWsClient(int fd) {
+    if (!ws_clients_mutex_) return;
+    if (xSemaphoreTake(ws_clients_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+        // 避免重复
+        for (auto& c : ws_clients_) {
+            if (c.fd == fd) { xSemaphoreGive(ws_clients_mutex_); return; }
+        }
+        ws_clients_.push_back({fd});
+        xSemaphoreGive(ws_clients_mutex_);
+        ESP_LOGI(TAG, "WS client %d added (total=%u)", fd, (unsigned)ws_clients_.size());
+    }
+}
+
+void WebServer::RemoveWsClient(int fd) {
+    if (!ws_clients_mutex_) return;
+    bool last_one_gone = false;
+    if (xSemaphoreTake(ws_clients_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+        auto it = ws_clients_.begin();
+        while (it != ws_clients_.end()) {
+            if (it->fd == fd) { it = ws_clients_.erase(it); break; }
+            else ++it;
+        }
+        // 在锁内判断"是否最后一个"，避免并发下误判
+        last_one_gone = ws_clients_.empty();
+        xSemaphoreGive(ws_clients_mutex_);
+        ESP_LOGI(TAG, "WS client %d removed (total=%u)", fd, (unsigned)ws_clients_.size());
+    }
+
+    // ⚠️ 安全兜底（锁外执行）：最后一个网页客户端掉线 → 立即停车。
+    //    ─── 为什么必须有 ────────────────────────────────────────
+    //    手机锁屏 / 关标签页 / 切后台 / WiFi 断开时，前端来不及发出
+    //    "松手停车"({t:'joy',s:0,th:0})；而 joy 走的是 2 参 Drive()，
+    //    **本身不带自动停止**（只有 /api/control 路径有 watchdog）→
+    //    车会照着最后一条非零指令一直全速跑下去，直到撞墙或电池耗尽。
+    if (last_one_gone) {
+        InvokeSteer(0, 0);
+        InvokeMotorControl(0, 0);
+    }
+}
+
+void WebServer::SendToAllWsClients(const char* data, size_t len) {
+    if (!ws_clients_mutex_ || !server_handle_) return;
+    if (xSemaphoreTake(ws_clients_mutex_, pdMS_TO_TICKS(20)) != pdTRUE) return;
+
+    // 复制 fd 列表到局部，避免发送时持锁太久
+    std::vector<int> fds;
+    fds.reserve(ws_clients_.size());
+    for (auto& c : ws_clients_) fds.push_back(c.fd);
+    xSemaphoreGive(ws_clients_mutex_);
+
+    // 异步发送（不阻塞调用者，且发送失败会回调 __notified 路径）
+    for (int fd : fds) {
+        httpd_ws_frame_t frame = {
+            .final = true,
+            .fragmented = false,
+            .type = HTTPD_WS_TYPE_TEXT,
+            .payload = (uint8_t*)data,
+            .len = len,
+        };
+        esp_err_t err = httpd_ws_send_frame_async(server_handle_, fd, &frame);
+        if (err != ESP_OK) {
+            // 失败多半是对端断了，懒清理
+            ESP_LOGD(TAG, "WS send to fd=%d failed (%d), will remove", fd, err);
+            RemoveWsClient(fd);
+        }
+    }
+}
+
+void WebServer::BroadcastStateJson(const char* json_str) {
+    if (!json_str) return;
+    size_t len = strlen(json_str);
+    if (len == 0 || len >= sizeof(last_state_json_)) return;
+
+    // 1) 缓存最新 state，页面打开时通过 / 的 HTML 嵌入给前端，避免白屏
+    if (state_cache_mutex_ && xSemaphoreTake(state_cache_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        memcpy(last_state_json_, json_str, len + 1);
+        xSemaphoreGive(state_cache_mutex_);
+    }
+
+    // 2) 异步推给所有已连接 WS 客户端
+    int n_clients = 0;
+    if (ws_clients_mutex_ && xSemaphoreTake(ws_clients_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        n_clients = (int)ws_clients_.size();
+        xSemaphoreGive(ws_clients_mutex_);
+    }
+    SendToAllWsClients(json_str, len);
+    ESP_LOGI(TAG, "Broadcast [%s] to %d client(s): %.80s", session_active_ ? "ACTIVE" : "locked", n_clients, json_str);
+}
+
+const char* WebServer::GetLastStateJson() const {
+    if (state_cache_mutex_ && xSemaphoreTake(state_cache_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        const char* p = last_state_json_;
+        xSemaphoreGive(state_cache_mutex_);
+        return p;
+    }
+    return "";
+}
+
+// WebSocket handler
+//   - httpd 自动处理握手（因为 .is_websocket = true）
+//   - 这里只需要管：收消息（来自浏览器的控制）+ 连接关闭
+esp_err_t WebServer::ws_handler(httpd_req_t *req) {
+    WebServer* server = (WebServer*)req->user_ctx;
+    if (!server) return ESP_FAIL;
+    // ⚠️ 这里绝对不能打 ESP_LOGI：摇杆帧 25~40Hz 全走这个函数，每帧一条串口
+    //   日志（USB-Serial-JTAG 一条几 ms）会直接给遥控链路加几十 ms 抖动，
+    //   还挤占音频任务。连接/断开这些"低频事件"在下面各自分支里打即可。
+
+    // 区分握手阶段 vs 帧阶段
+    //   握手时 httpd 已经处理了 Upgrade，这里只处理已升级后的帧
+    if (req->method == HTTP_GET) {
+        // is_websocket=true 后，httpd 已发 101 Switching Protocols 并切换到 WS 协议。
+        // 这里处理新客户端接入 + 立即推一份最新 state。
+        // 之前用 httpd_ws_get_fd_info 检查发现会返回 INVALID → 让客户端重连 → 死循环，
+        // 所以这里直接信任 is_websocket 标志，不做额外检查。
+        int fd = httpd_req_to_sockfd(req);
+        server->AddWsClient(fd);
+        // ⚠️ 遥控报文是"每帧几十字节"的小包：lwIP 默认开 Nagle，小包要等前一个
+        //   ACK 才发（最坏几十 ms）。控制链路必须关掉，否则握手/状态帧也会排队。
+        int nodelay = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+
+        // 立即推一份最新 state（让新连接同步当前状态，不显示 5s "连接中"）
+        const char* cached = server->GetLastStateJson();
+        if (cached && cached[0]) {
+            httpd_ws_frame_t frame = {
+                .final = true, .fragmented = false,
+                .type = HTTPD_WS_TYPE_TEXT,
+                .payload = (uint8_t*)cached,
+                .len = strlen(cached),
+            };
+            esp_err_t err = httpd_ws_send_frame(req, &frame);
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "Initial state push to fd=%d failed: %d", fd, err);
+            }
+        }
+        return ESP_OK;
+    }
+
+    // 收帧
+    httpd_ws_frame_t pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.type = HTTPD_WS_TYPE_TEXT;
+    // 先 peek 长度
+    esp_err_t err = httpd_ws_recv_frame(req, &pkt, 0);
+    if (err != ESP_OK) {
+        int fd = httpd_req_to_sockfd(req);
+        server->RemoveWsClient(fd);
+        // ⚠️ 必须返回 ESP_FAIL 让 httpd 关掉这个 socket（2026-10-19 实测）：
+        //   原来返回 ESP_OK，httpd 认为请求处理完了但连接还在，于是**立刻再次
+        //   调用 handler** → recv 又失败 → 又 RemoveWsClient …… 客户端断开后
+        //   变成每秒几百次死循环：日志刷屏、CPU 空转、每轮还额外 InvokeSteer(0,0)。
+        //   实测日志里 "WS client 58 removed (total=0)" 连打几百行。
+        return ESP_FAIL;
+    }
+    if (pkt.len == 0) return ESP_OK;  // ping-only 帧
+
+    // ⚠️ 长度上限校验（防畸形帧头导致溢出 + 越界写）
+    //   pkt.len 直接取自 WS 帧头，理论上限 2^64-1。没有这道闸会怎样：
+    //     ① malloc(pkt.len + 1)：pkt.len+1 **整数溢出为 0** → malloc(0)
+    //        newlib 下返回非 NULL（不是 NULL！），于是 !buf 的判空形同虚设；
+    //     ② buf[pkt.len] = '\0'：向 2^64-1 的偏移写 0 → 立即 LoadStore 异常
+    //        → 设备 panic 重启。一条畸形帧就能把车打重启。
+    //   实测正常控制报文（joy / act / emotion / interrupt）都远小于 512 字节，
+    //   超限一律视为异常客户端，断开（断开会触发停车，安全）。
+    if (pkt.len > 512) {
+        ESP_LOGW(TAG, "WS frame too large (%u bytes), dropping client", (unsigned)pkt.len);
+        int fd = httpd_req_to_sockfd(req);
+        server->RemoveWsClient(fd);
+        return ESP_FAIL;   // 关连接，否则 handler 会被 httpd 反复重入
+    }
+
+    // 分配 payload 缓冲（此时 pkt.len <= 512，+1 不可能溢出）
+    uint8_t* buf = (uint8_t*)malloc(pkt.len + 1);
+    if (!buf) return ESP_OK;
+    pkt.payload = buf;
+    err = httpd_ws_recv_frame(req, &pkt, pkt.len);
+    if (err != ESP_OK) {
+        free(buf);
+        int fd = httpd_req_to_sockfd(req);
+        server->RemoveWsClient(fd);
+        return ESP_FAIL;   // 关连接，否则 handler 会被 httpd 反复重入
+    }
+    buf[pkt.len] = '\0';
+
+    // 解析消息类型（极简 JSON 解析，避免 cJSON 体积）
+    //   {t:"joy", s:steer, th:throttle}  摇杆
+    //   {t:"act", a:"move_forward"}      动作按钮
+    //   {t:"stop"}                      停止
+    //   {t:"ping"}                      心跳
+    char* p = (char*)buf;
+
+    // session 没开就只允许 ping / control_enter / control_exit / set_motor_calib
+    //   - control_enter 必须允许通过（否则永远进不去控制模式）
+    //   - set_motor_calib 改的是无危害的配置（接线修正），任何时候都允许
+    //   - control_mode 开启后绕过此检查（控制页面用户不需要喊"你好小智"）
+    bool is_ping = strstr(p, "\"t\":\"ping\"") != nullptr;
+    bool is_ctrl_enter = strstr(p, "\"t\":\"control_enter\"") != nullptr;
+    bool is_ctrl_exit  = strstr(p, "\"t\":\"control_exit\"")  != nullptr;
+    bool is_calib      = strstr(p, "\"t\":\"set_motor_calib\"") != nullptr;
+    bool is_emotion    = strstr(p, "\"t\":\"emotion\"")       != nullptr;  // 表情按钮锁定时也放行（不碰电机）
+    bool is_interrupt  = strstr(p, "\"t\":\"interrupt\"")    != nullptr;  // 切换对话按钮：锁定时也放行（语义同 BOOT 键）
+    // 距离保护面板：锁定时也放行（只是读阈值/实时距离，不动电机）
+    bool is_dist_get   = strstr(p, "\"t\":\"dist_get\"")      != nullptr;
+    bool is_dist_cfg   = strstr(p, "\"t\":\"dist_cfg\"")      != nullptr;
+    if (!server->IsSessionActive() && !server->IsControlMode()
+        && !is_ping && !is_ctrl_enter && !is_ctrl_exit && !is_calib && !is_emotion && !is_interrupt
+        && !is_dist_get && !is_dist_cfg) {
+        free(buf);
+        return ESP_OK;
+    }
+
+    if (is_ping) {
+        // 不回 ping（节省带宽），客户端 JS 不依赖 pong
+    } else if (is_ctrl_enter) {
+        server->StartControlMode();
+    } else if (is_ctrl_exit) {
+        server->EndControlMode();
+    } else if (strstr(p, "\"t\":\"set_motor_calib\"")) {
+        // 接线修正：{t:"set_motor_calib", swap_lr:0/1, inv_l:0/1, inv_r:0/1}
+        //   改 motor 自身 invert/swap flag（立即生效）+ 持久化到 NVS（由 application 实现）
+        bool swap_lr = false, inv_l = false, inv_r = false;
+        char* jp = strstr(p, "\"swap_lr\":");  if (jp) swap_lr = (atoi(jp + 10) != 0) || (strstr(jp, "true") != nullptr);
+        jp = strstr(p, "\"inv_l\":");          if (jp) inv_l   = (atoi(jp + 8)  != 0) || (strstr(jp, "true") != nullptr);
+        jp = strstr(p, "\"inv_r\":");          if (jp) inv_r   = (atoi(jp + 8)  != 0) || (strstr(jp, "true") != nullptr);
+        if (SetMotorSwapLr)     SetMotorSwapLr(swap_lr);
+        if (SetMotorInvertLeft) SetMotorInvertLeft(inv_l);
+        if (SetMotorInvertRight)SetMotorInvertRight(inv_r);
+        if (OnMotorCalibChanged) OnMotorCalibChanged(swap_lr, inv_l, inv_r);
+        ESP_LOGI(TAG, "Motor calib updated: swap_lr=%d inv_l=%d inv_r=%d", swap_lr, inv_l, inv_r);
+    } else if (is_dist_get) {
+        // {t:"dist_get"} → {"t":"dist","d":{...当前阈值 + 实时读数...}}
+        if (GetDistanceGuardStatusJson) {
+            char out[600];
+            snprintf(out, sizeof(out), "{\"t\":\"dist\",\"d\":%s}", GetDistanceGuardStatusJson());
+            // ⚠️ 这是**应答**，只回请求方：SendToAllWsClients 会把 A 的轮询结果
+            //   也发给 B（含发送者自己），开着两个页面时流量按客户端数平方增长。
+            httpd_ws_frame_t f = {};
+            f.type = HTTPD_WS_TYPE_TEXT;
+            f.payload = (uint8_t*)out;
+            f.len = strlen(out);
+            httpd_ws_send_frame(req, &f);
+        }
+    } else if (is_dist_cfg) {
+        // {t:"dist_cfg", obstacle_mm:N, fall_mm:M} —— 单位 mm，用户自己在页面上填
+        int obs = 0, fal = 0;
+        char* jp = strstr(p, "\"obstacle_mm\":"); if (jp) obs = atoi(jp + 14);
+        jp = strstr(p, "\"fall_mm\":");           if (jp) fal = atoi(jp + 10);
+        if (OnDistanceGuardConfig && obs > 0 && fal > 0) {
+            OnDistanceGuardConfig(obs, fal);
+            ESP_LOGI(TAG, "dist guard: obstacle=%dmm fall=%dmm", obs, fal);
+        }
+        if (GetDistanceGuardStatusJson) {   // 立刻回一帧，页面不用等轮询
+            char out[600];
+            snprintf(out, sizeof(out), "{\"t\":\"dist\",\"d\":%s}", GetDistanceGuardStatusJson());
+            server->SendToAllWsClients(out, strlen(out));
+        }
+    } else if (strstr(p, "\"t\":\"stop\"")) {
+        // 控制模式期间收到任何非 ping 消息都续期 idle 超时
+        if (server->IsControlMode()) server->TouchControlMode();
+        server->InvokeSteer(0, 0);
+        server->InvokeMotorControl(0, 0);
+    } else if (strstr(p, "\"t\":\"act\"")) {
+        if (server->IsControlMode()) server->TouchControlMode();
+        // 提取 a 字段值（简单找 ":\"...\""）
+        char* ap = strstr(p, "\"a\":\"");
+        if (ap) {
+            ap += 5;
+            char* end = strchr(ap, '\"');
+            if (end) {
+                *end = '\0';
+                // 直接调底层 handler 路径：构造伪请求走 motor_action
+                // 这里不复用 InvokeSteer/InvokeMotorControl 也不走 Application 的 4 象限路径
+                // （那条路径会应用 swap_lr/invert 配置，方向会和摇杆/语音命令不一致）。
+                // 直接走 motor_controller 的 Execute（用 MOTOR 枚举）——和 MCP 工具同一个路径，
+                // 只受 motor 自己的 invert flag 影响，方向永远符合代码里的字面意义。
+                ESP_LOGI(TAG, "WS act: %s", ap);
+                if      (strcmp(ap, "move_forward")  == 0 && HandleMotorExecuteByEnum) { HandleMotorExecuteByEnum(1, 100, 800); server->AutoEmotionForDrive(0, 100); }
+                else if (strcmp(ap, "move_backward") == 0 && HandleMotorExecuteByEnum) { HandleMotorExecuteByEnum(2, 100, 800); server->AutoEmotionForDrive(0, -100); }
+                else if (strcmp(ap, "turn_left")     == 0 && HandleMotorExecuteByEnum) { HandleMotorExecuteByEnum(3, 100, 600); server->AutoEmotionForDrive(-100, 0); }
+                else if (strcmp(ap, "turn_right")    == 0 && HandleMotorExecuteByEnum) { HandleMotorExecuteByEnum(4, 100, 600); server->AutoEmotionForDrive(100, 0); }
+                *end = '\"';
+            }
+        }
+    } else if (strstr(p, "\"t\":\"joy\"")) {
+        // 提取 s / th
+        int steer = 0, throttle = 0;
+        char* sp = strstr(p, "\"s\":");
+        if (sp) steer = atoi(sp + 4);
+        char* tp = strstr(p, "\"th\":");
+        if (tp) throttle = atoi(tp + 5);
+        if (server->IsControlMode()) server->TouchControlMode();
+        // 不打日志：25Hz 逐条 log 的串口开销会引入抖动延迟
+        server->InvokeSteer(steer, throttle);
+        // 遥控自动表情（节流 1.5s，别刷爆 display）：
+        //   前进 excited / 后退 confused / 转向 loving / 停车 sad
+        server->AutoEmotionForDrive(steer, throttle);
+    } else if (strstr(p, "\"t\":\"emotion\"")) {
+        // {t:"emotion", e:"happy"} → 设备屏幕表情（网页表情按钮）
+        char* ep = strstr(p, "\"e\":\"");
+        if (ep) {
+            ep += 5;
+            char* end = strchr(ep, '\"');
+            if (end) {
+                *end = '\0';
+                // 白名单（display 支持的表情）
+                static const char* kEmotions[] = {
+                    "happy","sad","angry","surprised","confused",
+                    "excited","loving","thinking","wake","sad2","neutral"
+                };
+                for (auto e : kEmotions) {
+                    if (strcmp(ep, e) == 0) { server->SetEmotion(ep); break; }
+                }
+                *end = '\"';
+            }
+        }
+    } else if (is_interrupt) {
+        // {t:"interrupt"} → 切换对话（与板载 BOOT 键同语义）
+        //   空闲 → 唤醒聆听；说话中 → AbortSpeaking；聆听中 → 关闭回 idle
+        //   弱符号 HandleBoardToggleChat 在 compact_wifi_board.cc 实现
+        //   → Application::GetInstance().ToggleChatState() → MAIN_EVENT_TOGGLE_CHAT
+        //   事件组异步派发（main thread 处理），不阻塞 httpd 任务。
+        ESP_LOGI(TAG, "WS interrupt: toggle chat");
+        server->InvokeToggleChat();
+    }
+
+    free(buf);
+    return ESP_OK;
+}
+
