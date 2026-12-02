@@ -1274,5 +1274,154 @@ display->SetEmotion("listening");
             break;
         case kDeviceStateSpeaking:
             if (display_mode_ == kDisplayModeEyeOnly) {
-// 眼睛模式：只显示动画眼睛
-              
+// 眼睛模式：只显示动画眼                display->SetStatus("");
+                display->SetChatMessage("system", "");
+                display->SetEmotion("happy");
+            } else {
+                // 默认模式：显示状态文字
+                display->SetStatus(Lang::Strings::SPEAKING);
+                display->SetEmotion("neutral");
+            }
+            // ⚠️ 原来这里无条件 SetChatMessage("system","")（"对话过程中不显示文字"），
+            //   但 assistant/user 文本是通过 Schedule 异步到达的，往往落在 Speaking 之后
+            //   → 被这条直接抹掉，OLED 上就是"文字一闪就没"。
+            //   清空的活交给 kDeviceStateIdle（退出唤醒 / 音频通道关闭）去干，
+            //   OledDisplay 正好拿这条作为"回到待机时钟"的信号。
+
+            if (listening_mode_ != kListeningModeRealtime) {
+                audio_service_.EnableVoiceProcessing(false);
+                // Only AFE wake word can be detected in speaking mode
+                audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+            }
+            audio_service_.ResetDecoder();
+            break;
+        case kDeviceStateWifiConfiguring:
+            audio_service_.EnableVoiceProcessing(false);
+            audio_service_.EnableWakeWordDetection(false);
+            break;
+        default:
+            // Do nothing
+            break;
+    }
+}
+
+void Application::Schedule(std::function<void()>&& callback) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        main_tasks_.push_back(std::move(callback));
+    }
+    xEventGroupSetBits(event_group_, MAIN_EVENT_SCHEDULE);
+}
+
+void Application::AbortSpeaking(AbortReason reason) {
+    ESP_LOGI(TAG, "Abort speaking");
+    aborted_ = true;
+    if (protocol_) {
+        protocol_->SendAbortSpeaking(reason);
+    }
+}
+
+void Application::SetListeningMode(ListeningMode mode) {
+    listening_mode_ = mode;
+    SetDeviceState(kDeviceStateListening);
+}
+
+void Application::Reboot() {
+    ESP_LOGI(TAG, "Rebooting...");
+    // Disconnect the audio channel
+    if (protocol_ && protocol_->IsAudioChannelOpened()) {
+        protocol_->CloseAudioChannel();
+    }
+    protocol_.reset();
+    audio_service_.Stop();
+
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    esp_restart();
+}
+
+bool Application::UpgradeFirmware(const std::string& url, const std::string& version) {
+    auto& board = Board::GetInstance();
+    auto display = board.GetDisplay();
+
+    std::string upgrade_url = url;
+    std::string version_info = version.empty() ? "(Manual upgrade)" : version;
+
+    // Close audio channel if it's open
+    if (protocol_ && protocol_->IsAudioChannelOpened()) {
+        ESP_LOGI(TAG, "Closing audio channel before firmware upgrade");
+        protocol_->CloseAudioChannel();
+    }
+    ESP_LOGI(TAG, "Starting firmware upgrade from URL: %s", upgrade_url.c_str());
+
+    Alert(Lang::Strings::OTA_UPGRADE, Lang::Strings::UPGRADING, "download", Lang::Sounds::OGG_UPGRADE);
+    vTaskDelay(pdMS_TO_TICKS(3000));
+
+    SetDeviceState(kDeviceStateUpgrading);
+
+    std::string message = std::string(Lang::Strings::NEW_VERSION) + version_info;
+    // 在动画表情模式下不显示聊天消息
+    if (!display->IsAnimatedEmotionMode()) {
+        display->SetChatMessage("system", message.c_str());
+    }
+
+    board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+    audio_service_.Stop();
+    vTaskDelay(pdMS_TO_TICKS(1000));
+
+    bool upgrade_success = Ota::Upgrade(upgrade_url, [display](int progress, size_t speed) {
+        std::thread([display, progress, speed]() {
+            char buffer[32];
+            snprintf(buffer, sizeof(buffer), "%d%% %uKB/s", progress, speed / 1024);
+            display->SetChatMessage("system", buffer);
+        }).detach();
+    });
+
+    if (!upgrade_success) {
+        // Upgrade failed, restart audio service and continue running
+        ESP_LOGE(TAG, "Firmware upgrade failed, restarting audio service and continuing operation...");
+        audio_service_.Start(); // Restart audio service
+        board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER); // Restore power save level
+        Alert(Lang::Strings::ERROR, Lang::Strings::UPGRADE_FAILED, "circle_xmark", Lang::Sounds::OGG_EXCLAMATION);
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        return false;
+    } else {
+        // Upgrade success, reboot immediately
+        ESP_LOGI(TAG, "Firmware upgrade successful, rebooting...");
+        display->SetChatMessage("system", "Upgrade successful, rebooting...");
+        vTaskDelay(pdMS_TO_TICKS(1000)); // Brief pause to show message
+        Reboot();
+        return true;
+    }
+}
+
+void Application::WakeWordInvoke(const std::string& wake_word) {
+    if (!protocol_) {
+        return;
+    }
+
+    auto state = GetDeviceState();
+
+    if (state == kDeviceStateIdle) {
+        audio_service_.EncodeWakeWord();
+
+        if (!protocol_->IsAudioChannelOpened()) {
+            SetDeviceState(kDeviceStateConnecting);
+            if (!protocol_->OpenAudioChannel()) {
+                audio_service_.EnableWakeWordDetection(true);
+                return;
+            }
+        }
+
+        ESP_LOGI(TAG, "Wake word detected: %s", wake_word.c_str());
+#if CONFIG_USE_AFE_WAKE_WORD || CONFIG_USE_CUSTOM_WAKE_WORD
+        // Encode and send the wake word data to the server
+        while (auto packet = audio_service_.PopWakeWordPacket()) {
+            protocol_->SendAudio(std::move(packet));
+        }
+        // Set the chat state to wake word detected
+        protocol_->SendWakeWordDetected(wake_word);
+        SetListeningMode(aec_mode_ == kAecOff ? kListeningModeAutoStop : kListeningModeRealtime);
+#else
+        // Set flag to play popup sound after state changes to listening
+        // (PlaySound here would be cleared by ResetDecoder in EnableVoiceProcessing)
+
