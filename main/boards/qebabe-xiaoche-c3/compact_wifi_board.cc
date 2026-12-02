@@ -458,6 +458,25 @@ public:
             abort();
         });
 
+        // ⚠️ 电机方向脚必须显式拉低：改造后没有人初始化它们了。
+        //   GPIO2 是 C3 的 strapping 脚，复位后内部**带上拉** → MX1508 读到
+        //   IN1=1 / IN2≈0 → 左轮正转，车就一直往前跑。
+        //   4 个脚全设为输出低 + 内部下拉 → IN1..IN4 全 0 → Coast，轮子不转。
+        {
+            gpio_config_t io = {};
+            io.pin_bit_mask = (1ULL << GPIO_NUM_1) | (1ULL << GPIO_NUM_2) |
+                              (1ULL << GPIO_NUM_3) | (1ULL << GPIO_NUM_7);
+            io.mode = GPIO_MODE_OUTPUT;
+            io.pull_up_en = GPIO_PULLUP_DISABLE;
+            io.pull_down_en = GPIO_PULLDOWN_ENABLE;
+            io.intr_type = GPIO_INTR_DISABLE;
+            gpio_config(&io);
+            gpio_set_level(GPIO_NUM_1, 0);   // 左 IN2
+            gpio_set_level(GPIO_NUM_2, 0);   // 左 IN1（strapping 脚，重点）
+            gpio_set_level(GPIO_NUM_3, 0);   // 右 IN3
+            gpio_set_level(GPIO_NUM_7, 0);   // 右 IN4
+            ESP_LOGW(TAG, "motor pins forced LOW (1/2/3/7) -> MX1508 coast");
+        }
         // ⚠️ 改造后不再有电机，初始化只剩：显示总线 → OLED → MCP 工具 → 按键
         InitializeDisplayI2c();
         // ⚠️ 不要在启动时做全总线扫描：112 个地址 × 50ms 超时 = 最坏 5.6 秒，
