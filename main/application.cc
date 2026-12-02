@@ -32,14 +32,6 @@
 /* __has_include not available; rely on build system to provide config.h */
 #endif
 
-// 如果没有提供 BOARD 层的 MOTOR_* 定义，提供默认值以便本文件在不同环境下也能编译
-#ifndef MOTOR_LF_GPIO
-#define MOTOR_LF_GPIO GPIO_NUM_12
-#define MOTOR_LB_GPIO GPIO_NUM_13
-#define MOTOR_RF_GPIO GPIO_NUM_14
-#define MOTOR_RB_GPIO GPIO_NUM_21
-#endif
-
 // Test comment to trigger reanalysis
 // 说明（中文）：
 // 该文件实现设备的主应用逻辑，包括：
@@ -48,7 +40,6 @@
 // - 协议初始化与消息处理（MQTT/WebSocket）
 // - 将服务器下发的情绪（emotion）映射为电机动作并调度执行
 // 注：电机动作通过消息队列发送到 `MotorControlTask` 在单独任务中执行，避免阻塞主循环。
-
 // Motor control functions - only available on qebabe-xiaoche board
 // These are declared as weak externs and will be resolved at link time
 extern "C" void HandleMotorActionForEmotion(const char* emotion) __attribute__((weak));
@@ -72,17 +63,6 @@ extern "C" void HandleMotorStop() __attribute__((weak));
 // Motor action queue for sequential execution
 #include <queue>
 #include <mutex>
-struct MotorAction {
-    int direction;
-    int speed;
-    int duration_ms;
-    std::string description;
-};
-
-static std::queue<MotorAction> motor_action_queue_;
-static std::mutex motor_queue_mutex_;
-static volatile bool motor_executor_running_ = false;
-
 // Motor control task (deprecated - now using global functions)
 
 // Motor action flags for state-based actions
@@ -115,7 +95,7 @@ Application::Application() {
             .callback = [](void* arg) -> void {
             Application* app = (Application*)arg;
             xEventGroupSetBits(app->event_group_, MAIN_EVENT_CLOCK_TICK);
-        },
+},
         .arg = this,
         .dispatch_method = ESP_TIMER_TASK,
         .name = "clock_timer",
@@ -149,7 +129,7 @@ void Application::Initialize() {
     //   ESP_RST_PANIC / INT_WDT / TASK_WDT → 崩了或死循环
     //   ESP_RST_BROWNOUT                   → 欠压（电机堵转时电流骤增很常见）
     //   ESP_RST_POWERON / ESP_RST_SW       → 正常上电或软件重启（烧录后就是这种）
-    {
+{
         esp_reset_reason_t why = esp_reset_reason();
         const char* txt = "?";
         switch (why) {
@@ -170,7 +150,7 @@ void Application::Initialize() {
         Settings boot_diag("boot_diag", false);
         const int boot_cnt = boot_diag.GetInt("count", 0);
         const int rst_last = boot_diag.GetInt("last_rst", -1);
-        ESP_LOGW(TAG, "复位原因: %s (%d) | 启动计数=%d | 上一次复位=%d",
+ESP_LOGW(TAG, "复位原因: %s (%d) | 启动计数=%d | 上一次复位=%d",
                  txt, (int)why, boot_cnt + 1, rst_last);
         boot_diag.SetInt("last_rst", (int)why);
         boot_diag.SetInt("count", boot_cnt + 1);
@@ -195,8 +175,7 @@ void Application::Initialize() {
 
     // 加载用户上传的壁纸（若有）并应用为背景
     Wallpaper::GetInstance().LoadAndApply(display);
-
-    // Initialize 说明（中文）：
+// Initialize 说明（中文）：
     // 该函数负责完成设备的整体初始化：
     // 1. 初始化显示和音频服务
     // 2. 注册音频回调（唤醒词、VAD 等）
@@ -224,7 +203,7 @@ void Application::Initialize() {
     // Add state change listeners
     state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
         xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
-    });
+});
 
     // Start the clock timer to update the status bar
     esp_timer_start_periodic(clock_timer_handle_, 1000000);
@@ -247,7 +226,7 @@ void Application::Initialize() {
                 if (data.empty()) {
                     // Cellular network - registering without carrier info yet
                     display->SetStatus(Lang::Strings::REGISTERING_NETWORK);
-                } else {
+} else {
                     // WiFi or cellular with carrier info
                     std::string msg = Lang::Strings::CONNECT_TO;
                     msg += data;
@@ -270,7 +249,7 @@ void Application::Initialize() {
                 // WiFi config mode enter is handled by WifiBoard internally
                 break;
             case NetworkEvent::WifiConfigModeExit:
-                // WiFi config mode exit is handled by WifiBoard internally
+// WiFi config mode exit is handled by WifiBoard internally
                 break;
             // Cellular modem specific events
             case NetworkEvent::ModemDetecting:
@@ -288,7 +267,7 @@ void Application::Initialize() {
                 break;
             case NetworkEvent::ModemErrorTimeout:
                 display->SetStatus(Lang::Strings::REGISTERING_NETWORK);
-                break;
+break;
         }
     });
 
@@ -318,7 +297,7 @@ void Application::SetDisplayMode(DisplayMode mode) {
             // 默认模式：根据当前状态显示相应内容
             display->SetAnimatedEmotionMode(false);
             display->SetHideSubtitle(false);  // 恢复底部字幕
-            // 重新设置当前状态的显示内容
+// 重新设置当前状态的显示内容
             HandleStateChangedEvent();
         }
     }
@@ -351,7 +330,7 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_ERROR) {
             SetDeviceState(kDeviceStateIdle);
-            Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "circle_xmark", Lang::Sounds::OGG_EXCLAMATION);
+Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "circle_xmark", Lang::Sounds::OGG_EXCLAMATION);
         }
 
         if (bits & MAIN_EVENT_NETWORK_CONNECTED) {
@@ -385,7 +364,7 @@ void Application::Run() {
         if (bits & MAIN_EVENT_SEND_AUDIO) {
             while (auto packet = audio_service_.PopPacketFromSendQueue()) {
                 if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
-                    break;
+break;
                 }
             }
         }
@@ -420,8 +399,7 @@ void Application::Run() {
 
             // Update animated emotion if enabled
             display->UpdateAnimatedEmotion();
-
-            // Handle motor idle actions (only on boards that support it)
+// Handle motor idle actions (only on boards that support it)
             // Use separate motor control task to avoid stability issues
             // Trigger motor control every 30 seconds to reduce frequency
             // Removed old motor control task trigger - now using unified PWM system
@@ -444,8 +422,7 @@ void Application::Run() {
 void Application::HandleNetworkConnectedEvent() {
     ESP_LOGI(TAG, "Network connected");
     auto state = GetDeviceState();
-
-    if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
+if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
         // Network is ready, start activation
         SetDeviceState(kDeviceStateActivating);
         if (activation_task_handle_ != nullptr) {
@@ -470,7 +447,7 @@ void Application::HandleNetworkDisconnectedEvent() {
     // Close current conversation when network disconnected
     auto state = GetDeviceState();
     if (state == kDeviceStateConnecting || state == kDeviceStateListening || state == kDeviceStateSpeaking) {
-        ESP_LOGI(TAG, "Closing audio channel due to network disconnection");
+ESP_LOGI(TAG, "Closing audio channel due to network disconnection");
         protocol_->CloseAudioChannel();
     }
 
@@ -497,7 +474,7 @@ void Application::HandleActivationDoneEvent() {
     display->SetActivationCode("");   // 激活完成 → 撤掉验证码页，恢复时钟/表情
 
     // Play the success sound to indicate the device is ready
-    audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
+audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
 
     // Release OTA object after activation is complete
     ota_.reset();
@@ -516,24 +493,13 @@ void Application::HandleActivationDoneEvent() {
     //   之后再考虑预连接。
 
     // Start web server for remote control
-    web_server_->SetMotorControlCallback([this](int direction, int speed) {
-        HandleWebMotorControl(direction, speed);
-    });
-
-    // Set emotion callback for web interface
-    web_server_->SetEmotionCallback([](const char* emotion) {
-        auto display = Board::GetInstance().GetDisplay();
-        display->SetEmotion(emotion);
-    });
-
-    // Set motor action config callbacks for web interface
     web_server_->SetMotorActionConfigCallback(
         [this]() -> WebServer::MotorActionConfig {
             const auto& config = GetMotorActionConfig();
             WebServer::MotorActionConfig ws_config;
             ws_config.forward_duration_ms = config.forward_duration_ms;
             ws_config.backward_duration_ms = config.backward_duration_ms;
-            ws_config.left_turn_duration_ms = config.left_turn_duration_ms;
+ws_config.left_turn_duration_ms = config.left_turn_duration_ms;
             ws_config.right_turn_duration_ms = config.right_turn_duration_ms;
             ws_config.spin_duration_ms = config.spin_duration_ms;
             ws_config.wiggle_duration_ms = config.wiggle_duration_ms;
@@ -550,7 +516,7 @@ void Application::HandleActivationDoneEvent() {
             MotorActionConfig config;
             config.forward_duration_ms = ws_config.forward_duration_ms;
             config.backward_duration_ms = ws_config.backward_duration_ms;
-            config.left_turn_duration_ms = ws_config.left_turn_duration_ms;
+config.left_turn_duration_ms = ws_config.left_turn_duration_ms;
             config.right_turn_duration_ms = ws_config.right_turn_duration_ms;
             config.spin_duration_ms = ws_config.spin_duration_ms;
             config.wiggle_duration_ms = ws_config.wiggle_duration_ms;
@@ -569,8 +535,7 @@ void Application::HandleActivationDoneEvent() {
     if (web_server_->Start(80)) {
         ESP_LOGI(TAG, "Web server started successfully on port 80");
         display->ShowNotification("Web控制已启用", 2000);
-
-        // Initialize MotorController PWM after web server is ready
+// Initialize MotorController PWM after web server is ready
         // (LEDC should be fully initialized by now)
         // For now, we'll rely on the fact that CompactWifiBoard is the only board type
         // and PWM will be initialized when motor control is first used
@@ -603,8 +568,7 @@ void Application::CheckAssetsVersion() {
         return;
     }
     assets_version_checked_ = true;
-
-    auto& board = Board::GetInstance();
+auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
     auto& assets = Assets::GetInstance();
 
@@ -629,8 +593,7 @@ void Application::CheckAssetsVersion() {
         SetDeviceState(kDeviceStateUpgrading);
         board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
         display->SetChatMessage("system", Lang::Strings::PLEASE_WAIT);
-
-        bool success = assets.Download(download_url, [display](int progress, size_t speed) -> void {
+bool success = assets.Download(download_url, [display](int progress, size_t speed) -> void {
             std::thread([display, progress, speed]() {
                 char buffer[32];
                 snprintf(buffer, sizeof(buffer), "%d%% %uKB/s", progress, speed / 1024);
@@ -659,8 +622,7 @@ void Application::CheckNewVersion() {
     const int MAX_RETRY = 10;
     int retry_count = 0;
     int retry_delay = 10; // Initial retry delay in seconds
-
-    auto& board = Board::GetInstance();
+auto& board = Board::GetInstance();
     while (true) {
         auto display = board.GetDisplay();
         display->SetStatus(Lang::Strings::CHECKING_NEW_VERSION);
@@ -682,7 +644,7 @@ void Application::CheckNewVersion() {
             ESP_LOGW(TAG, "Check new version failed, retry in %d seconds (%d/%d)", retry_delay, retry_count, MAX_RETRY);
             for (int i = 0; i < retry_delay; i++) {
                 vTaskDelay(pdMS_TO_TICKS(1000));
-                if (GetDeviceState() == kDeviceStateIdle) {
+if (GetDeviceState() == kDeviceStateIdle) {
                     break;
                 }
             }
@@ -709,7 +671,7 @@ void Application::CheckNewVersion() {
         display->SetStatus(Lang::Strings::ACTIVATION);
         // Activation code is shown to the user and waiting for the user to input
         if (ota_->HasActivationCode()) {
-            ShowActivationCode(ota_->GetActivationCode(), ota_->GetActivationMessage());
+ShowActivationCode(ota_->GetActivationCode(), ota_->GetActivationMessage());
         }
 
         // This will block the loop until the activation is done or timeout
@@ -740,7 +702,7 @@ void Application::InitializeProtocol() {
     display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
 
     if (ota_->HasMqttConfig()) {
-        protocol_ = std::make_unique<MqttProtocol>();
+protocol_ = std::make_unique<MqttProtocol>();
     } else if (ota_->HasWebsocketConfig()) {
         protocol_ = std::make_unique<WebsocketProtocol>();
     } else {
@@ -767,7 +729,7 @@ void Application::InitializeProtocol() {
         board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
         if (protocol_->server_sample_rate() != codec->output_sample_rate()) {
             ESP_LOGW(TAG, "Server sample rate %d does not match device output sample rate %d, resampling may cause distortion",
-                protocol_->server_sample_rate(), codec->output_sample_rate());
+protocol_->server_sample_rate(), codec->output_sample_rate());
         }
     });
     
@@ -789,7 +751,7 @@ void Application::InitializeProtocol() {
             }
             Schedule([this]() {
                 auto display = Board::GetInstance().GetDisplay();
-                display->SetChatMessage("system", "");
+display->SetChatMessage("system", "");
                 SetDeviceState(kDeviceStateIdle);
             });
         }).detach();
@@ -816,7 +778,7 @@ void Application::InitializeProtocol() {
         if (strcmp(type->valuestring, "tts") == 0) {
             auto state = cJSON_GetObjectItem(root, "state");
             if (strcmp(state->valuestring, "start") == 0) {
-                Schedule([this]() {
+Schedule([this]() {
                     aborted_ = false;
                     SetDeviceState(kDeviceStateSpeaking);
                 });
@@ -837,7 +799,7 @@ void Application::InitializeProtocol() {
                 });
             } else if (strcmp(state->valuestring, "sentence_start") == 0) {
                 auto text = cJSON_GetObjectItem(root, "text");
-                if (cJSON_IsString(text)) {
+if (cJSON_IsString(text)) {
                     ESP_LOGI(TAG, "<< %s", text->valuestring);
                     // 🎵 音乐检测：服务端播 AI 歌曲时，会在歌词之前先下发一条
                     //    "% play_music..." 的 sentence_start（搜歌阶段是 "% search_music..."）。
@@ -852,7 +814,7 @@ void Application::InitializeProtocol() {
                     // 服务端在 play_music 标记之后紧接着下发的第一条文本就是歌名
                     // （实测顺序：% search_music... → % play_music... → 《歌名》→ 歌词…）
                     static bool music_name_pending = false;
-                    bool grab_name = music_name_pending;
+bool grab_name = music_name_pending;
                     music_name_pending = is_music;
                 Schedule([display, message = std::string(text->valuestring), is_music, grab_name, is_internal_cmd]() {
                     if (is_music) {
@@ -872,7 +834,7 @@ void Application::InitializeProtocol() {
                     // 在动画表情模式下不显示聊天消息
                     //   ⚠️ 例外：屏幕明确要求显示对话文字时放行。EyeOnly 模式在
                     //   listening/speaking 会被 1300-1304 打开 animated，这条判断会把
-                    //   助手文本整条拦掉 → 永远是眼睛，看不到字（实测就是这个症状）。
+//   助手文本整条拦掉 → 永远是眼睛，看不到字（实测就是这个症状）。
                     if (!display->IsAnimatedEmotionMode() || display->WantsChatText()) {
                         display->SetChatMessage("assistant", message.c_str());
                     }
@@ -893,7 +855,7 @@ void Application::InitializeProtocol() {
                 if (message.find("切换模式") != std::string::npos ||
                     message.find("切换显示") != std::string::npos ||
                     message.find("眼睛模式") != std::string::npos ||
-                    message.find("默认模式") != std::string::npos ||
+message.find("默认模式") != std::string::npos ||
                     message.find("change mode") != std::string::npos ||
                     message.find("eye mode") != std::string::npos) {
                     is_display_mode_command = true;
@@ -914,110 +876,13 @@ void Application::InitializeProtocol() {
         } else if (strcmp(type->valuestring, "llm") == 0) {
             auto emotion = cJSON_GetObjectItem(root, "emotion");
             if (cJSON_IsString(emotion)) {
-                std::string emotion_str = std::string(emotion->valuestring);
+std::string emotion_str = std::string(emotion->valuestring);
 
                 // 更新显示表情
                 Schedule([display, emotion_str]() {
                     display->SetEmotion(emotion_str.c_str());
                 });
 
-                // 根据常用 emoji / 情绪字符串映射到电机命令
-                // 命令说明（约定）：
-                // 0: 不触发
-                // 1: 短促向前（温柔 / 开心）
-                // 2: 短促向后（悲伤 / 哭）
-                // 3: 左右快摆（顽皮 / 笑）
-                // 4: 轻点/点头（喜欢 / 自信 / 酷）
-                // 5: 轻微倾斜/停顿（困惑 / 尴尬 / 思考）
-                // 6: 突然/强烈动作（惊讶 / 震惊 / 生气）
-                int motor_cmd = 0;
-
-                // 支持情绪文本和 emoji 字符两种情况 - 与眼睛表情完全对应
-                if (emotion_str == "smile") {
-                    // smile -> happy
-                    motor_cmd = 1;
-                } else if (emotion_str == "laugh") {
-                    // laugh -> laughing
-                    motor_cmd = 3;
-                } else if (emotion_str == "cry") {
-                    // cry -> crying
-                    motor_cmd = 2;
-                } else if (emotion_str == "wink") {
-                    // wink -> winking
-                    motor_cmd = 3;
-                } else if (emotion_str == "😶" || emotion_str == "neutral") {
-                    // 1. 😶 - neutral
-                    motor_cmd = 0;
-                } else if (emotion_str == "🙂" || emotion_str == "happy") {
-                    // 2. 🙂 - happy
-                    motor_cmd = 1;
-                } else if (emotion_str == "😆" || emotion_str == "laughing") {
-                    // 3. 😆 - laughing
-                    motor_cmd = 3;
-                } else if (emotion_str == "😂" || emotion_str == "funny") {
-                    // 4. 😂 - funny
-                    motor_cmd = 3;
-                } else if (emotion_str == "😔" || emotion_str == "sad") {
-                    // 5. 😔 - sad
-                    motor_cmd = 2;
-                } else if (emotion_str == "😠" || emotion_str == "angry") {
-                    // 6. 😠 - angry
-                    motor_cmd = 6;
-                } else if (emotion_str == "😭" || emotion_str == "crying") {
-                    // 7. 😭 - crying
-                    motor_cmd = 2;
-                } else if (emotion_str == "😍" || emotion_str == "loving") {
-                    // 8. 😍 - loving
-                    motor_cmd = 4;
-                } else if (emotion_str == "😳" || emotion_str == "embarrassed") {
-                    // 9. 😳 - embarrassed
-                    motor_cmd = 5;
-                } else if (emotion_str == "😲" || emotion_str == "surprised") {
-                    // 10. 😲 - surprised
-                    motor_cmd = 6;
-                } else if (emotion_str == "😱" || emotion_str == "shocked") {
-                    // 11. 😱 - shocked
-                    motor_cmd = 6;
-                } else if (emotion_str == "🤔" || emotion_str == "thinking") {
-                    // 12. 🤔 - thinking
-                    motor_cmd = 5;
-                } else if (emotion_str == "😉" || emotion_str == "winking") {
-                    // 13. 😉 - winking
-                    motor_cmd = 3;
-                } else if (emotion_str == "😎" || emotion_str == "cool") {
-                    // 14. 😎 - cool
-                    motor_cmd = 1;
-                } else if (emotion_str == "😌" || emotion_str == "relaxed") {
-                    // 15. 😌 - relaxed
-                    motor_cmd = 1;
-                } else if (emotion_str == "🤤" || emotion_str == "delicious") {
-                    // 16. 🤤 - delicious
-                    motor_cmd = 1;
-                } else if (emotion_str == "😘" || emotion_str == "kissy") {
-                    // 17. 😘 - kissy
-                    motor_cmd = 4;
-                } else if (emotion_str == "😏" || emotion_str == "confident") {
-                    // 18. 😏 - confident
-                    motor_cmd = 1;
-                } else if (emotion_str == "😴" || emotion_str == "sleepy") {
-                    // 19. 😴 - sleepy
-                    motor_cmd = 0;
-                } else if (emotion_str == "😜" || emotion_str == "silly") {
-                    // 20. 😜 - silly
-                    motor_cmd = 3;
-                } else if (emotion_str == "🙄" || emotion_str == "confused") {
-                    // 21. 🙄 - confused
-                    motor_cmd = 5;
-                } else {
-                    // 如果 emotion 字段是原生 emoji 字符（例如 "😊"）但未覆盖上面分支，可在这里做更多指定
-                    motor_cmd = 0;
-                }
-
-                if (motor_cmd != 0) {
-                    Schedule([this, motor_cmd]() {
-                        TriggerMotorEmotion(motor_cmd);
-                    });
-                }
             }
         } else if (strcmp(type->valuestring, "mcp") == 0) {
             auto payload = cJSON_GetObjectItem(root, "payload");
@@ -1035,7 +900,7 @@ void Application::InitializeProtocol() {
                     });
                 } else {
                     ESP_LOGW(TAG, "Unknown system command: %s", command->valuestring);
-                }
+}
             }
         } else if (strcmp(type->valuestring, "alert") == 0) {
             auto status = cJSON_GetObjectItem(root, "status");
@@ -1052,7 +917,7 @@ void Application::InitializeProtocol() {
             ESP_LOGI(TAG, "Received custom message: %s", cJSON_PrintUnformatted(root));
             if (cJSON_IsObject(payload)) {
                 Schedule([this, display, payload_str = std::string(cJSON_PrintUnformatted(payload))]() {
-                    // 在动画表情模式下不显示聊天消息
+// 在动画表情模式下不显示聊天消息
                     if (!display->IsAnimatedEmotionMode()) {
                         display->SetChatMessage("system", payload_str.c_str());
                     }
@@ -1081,7 +946,7 @@ void Application::ShowActivationCode(const std::string& code, const std::string&
         digit_sound{'3', Lang::Sounds::OGG_3},
         digit_sound{'4', Lang::Sounds::OGG_4},
         digit_sound{'5', Lang::Sounds::OGG_5},
-        digit_sound{'6', Lang::Sounds::OGG_6},
+digit_sound{'6', Lang::Sounds::OGG_6},
         digit_sound{'7', Lang::Sounds::OGG_7},
         digit_sound{'8', Lang::Sounds::OGG_8},
         digit_sound{'9', Lang::Sounds::OGG_9}
@@ -1107,7 +972,7 @@ void Application::ShowActivationCode(const std::string& code, const std::string&
 }
 
 void Application::Alert(const char* status, const char* message, const char* emotion, const std::string_view& sound) {
-    ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
+ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
     auto display = Board::GetInstance().GetDisplay();
 
     // 在动画表情模式下不显示状态文字和聊天消息，只显示表情
@@ -1123,11 +988,6 @@ void Application::Alert(const char* status, const char* message, const char* emo
 
     if (!sound.empty()) {
         audio_service_.PlaySound(sound);
-    }
-
-    // Handle motor actions for emotion (only on boards that support it)
-    if (emotion && strlen(emotion) > 0 && HandleMotorActionForEmotion) {
-        HandleMotorActionForEmotion(emotion);
     }
 }
 
@@ -1182,7 +1042,7 @@ void Application::HandleToggleChatEvent() {
         }
 
         SetListeningMode(aec_mode_ == kAecOff ? kListeningModeAutoStop : kListeningModeRealtime);
-    } else if (state == kDeviceStateSpeaking) {
+} else if (state == kDeviceStateSpeaking) {
         AbortSpeaking(kAbortReasonNone);
     } else if (state == kDeviceStateListening) {
         protocol_->CloseAudioChannel();
@@ -1217,7 +1077,7 @@ void Application::HandleStartListeningEvent() {
         SetListeningMode(kListeningModeManualStop);
     } else if (state == kDeviceStateSpeaking) {
         AbortSpeaking(kAbortReasonNone);
-        SetListeningMode(kListeningModeManualStop);
+SetListeningMode(kListeningModeManualStop);
     }
 }
 
@@ -1255,7 +1115,7 @@ void Application::HandleWakeWordDetectedEvent() {
         }
 
         auto wake_word = audio_service_.GetLastWakeWord();
-        ESP_LOGI(TAG, "Wake word detected: %s", wake_word.c_str());
+ESP_LOGI(TAG, "Wake word detected: %s", wake_word.c_str());
 #if CONFIG_SEND_WAKE_WORD_DATA
         // Encode and send the wake word data to the server
         while (auto packet = audio_service_.PopWakeWordPacket()) {
@@ -1274,43 +1134,13 @@ void Application::HandleWakeWordDetectedEvent() {
         AbortSpeaking(kAbortReasonWakeWordDetected);
     } else if (state == kDeviceStateActivating) {
         // Restart the activation check if the wake word is detected during activation
-        SetDeviceState(kDeviceStateIdle);
+SetDeviceState(kDeviceStateIdle);
     }
 }
 
 void Application::HandleStateChangedEvent() {
-    static DeviceState last_state_for_motor = kDeviceStateUnknown;
     DeviceState new_state = state_machine_.GetState();
     clock_ticks_ = 0;
-
-    // Handle motor feedback for state changes (immediate execution)
-    if (new_state != last_state_for_motor) {
-        switch (new_state) {
-            case kDeviceStateListening:
-                ESP_LOGI("Application", "状态变化事件: 唤醒 - 加入平衡电机反馈队列");
-                // Queue wake balance feedback actions
-                //   ⚠️ 速度改用 DecorativeSpeed()：原来硬编码 40 会被
-                //      ApplyTarget 再乘一次滑块，滑块拉满动作也只有 40%。
-                this->QueueMotorAction(4, DecorativeSpeed(50), 200, "Wake forward");
-                this->QueueMotorAction(2, DecorativeSpeed(50), 200, "Wake backward");
-                break;
-            case kDeviceStateSpeaking:
-                ESP_LOGI("Application", "状态变化事件: 开始说话 - 加入电机反馈队列");
-                this->QueueMotorAction(4, DecorativeSpeed(60), 250, "Start speaking forward");
-                break;
-            default:
-                // No motor feedback for other state changes
-                break;
-        }
-
-        // Handle transition FROM speaking
-        if (last_state_for_motor == kDeviceStateSpeaking && new_state != kDeviceStateSpeaking) {
-            ESP_LOGI("Application", "状态变化事件: 说话结束 - 加入电机反馈队列");
-            this->QueueMotorAction(2, DecorativeSpeed(55), 220, "End speaking backward");
-        }
-
-        last_state_for_motor = new_state;
-    }
 
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
@@ -1333,7 +1163,7 @@ void Application::HandleStateChangedEvent() {
             case kDeviceStateSpeaking:    s_str = "speaking";   break;
             case kDeviceStateConnecting:  s_str = "connecting"; break;
             case kDeviceStateIdle:        s_str = "idle";       break;
-            default:                      s_str = "idle";       break;
+default:                      s_str = "idle";       break;
         }
         bool ses = web_server_->IsSessionActive();
         // 用 esp_timer 拿微秒再换毫秒——避免依赖 time() 同步状态
@@ -1351,7 +1181,7 @@ void Application::HandleStateChangedEvent() {
         char json[224];
         int n = snprintf(json, sizeof(json),
             "{\"t\":\"state\",\"s\":\"%s\",\"ses\":%s,\"now\":%u,\"end\":%u,\"ctrl\":%s,\"ctrl_end\":%u}",
-            s_str, ses ? "true" : "false", (unsigned)now_sec, (unsigned)end_sec,
+s_str, ses ? "true" : "false", (unsigned)now_sec, (unsigned)end_sec,
             ctrl ? "true" : "false", (unsigned)ctrl_end_sec);
         if (n > 0 && n < (int)sizeof(json)) {
             web_server_->BroadcastStateJson(json);
@@ -1374,7 +1204,7 @@ void Application::HandleStateChangedEvent() {
     //   原来的 idle 分支 SetAnimatedEmotionMode(true) 把空闲也锁在眼睛上，违反了"开机/待机显示时钟"的需求
     {
         bool is_active = (new_state == kDeviceStateListening || new_state == kDeviceStateSpeaking);
-        bool eye_only_active = (display_mode_ == kDisplayModeEyeOnly) && is_active;
+bool eye_only_active = (display_mode_ == kDisplayModeEyeOnly) && is_active;
         display->SetAnimatedEmotionMode(eye_only_active);
     }
 
@@ -1396,7 +1226,7 @@ void Application::HandleStateChangedEvent() {
                 display->SetChatMessage("system", "");
                 display->SetEmotion("neutral");
             }
-            audio_service_.EnableVoiceProcessing(false);
+audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
             break;
         case kDeviceStateActivating:
@@ -1420,7 +1250,7 @@ void Application::HandleStateChangedEvent() {
                 // 眼睛模式：显示专用的聆听表情
                 display->SetStatus("");
                 display->SetChatMessage("system", "");
-                display->SetEmotion("listening");
+display->SetEmotion("listening");
             } else {
                 // 默认模式：显示状态文字
                 display->SetStatus(Lang::Strings::LISTENING);
@@ -1444,956 +1274,5 @@ void Application::HandleStateChangedEvent() {
             break;
         case kDeviceStateSpeaking:
             if (display_mode_ == kDisplayModeEyeOnly) {
-                // 眼睛模式：只显示动画眼睛
-                display->SetStatus("");
-                display->SetChatMessage("system", "");
-                display->SetEmotion("happy");
-            } else {
-                // 默认模式：显示状态文字
-                display->SetStatus(Lang::Strings::SPEAKING);
-                display->SetEmotion("neutral");
-            }
-            // ⚠️ 原来这里无条件 SetChatMessage("system","")（"对话过程中不显示文字"），
-            //   但 assistant/user 文本是通过 Schedule 异步到达的，往往落在 Speaking 之后
-            //   → 被这条直接抹掉，OLED 上就是"文字一闪就没"。
-            //   清空的活交给 kDeviceStateIdle（退出唤醒 / 音频通道关闭）去干，
-            //   OledDisplay 正好拿这条作为"回到待机时钟"的信号。
-
-            if (listening_mode_ != kListeningModeRealtime) {
-                audio_service_.EnableVoiceProcessing(false);
-                // Only AFE wake word can be detected in speaking mode
-                audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
-            }
-            audio_service_.ResetDecoder();
-            break;
-        case kDeviceStateWifiConfiguring:
-            audio_service_.EnableVoiceProcessing(false);
-            audio_service_.EnableWakeWordDetection(false);
-            break;
-        default:
-            // Do nothing
-            break;
-    }
-}
-
-void Application::Schedule(std::function<void()>&& callback) {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        main_tasks_.push_back(std::move(callback));
-    }
-    xEventGroupSetBits(event_group_, MAIN_EVENT_SCHEDULE);
-}
-
-void Application::AbortSpeaking(AbortReason reason) {
-    ESP_LOGI(TAG, "Abort speaking");
-    aborted_ = true;
-    if (protocol_) {
-        protocol_->SendAbortSpeaking(reason);
-    }
-}
-
-void Application::NotifyForwardBlocked() {
-    // ⚠️ 2026-10-20：这里是"延迟反馈"而不是"立即反馈"。
-    //   语音控制时（用户说"前进"）设备**必然**处于 kDeviceStateSpeaking
-    //   （小智正在说"好的，前进"），原来在 speaking 状态直接 return，
-    //   结果反馈永远发不出来 —— 用户实测"阈值拦截也没有语音回馈"。
-    //   正确做法：等 TTS 播完（AudioService::IsIdle() = 4 个队列全空）再补上，
-    //   既不打断服务端 TTS，又能保证用户一定收到反馈。
-    //   ⚠️ 不能在主循环里 vTaskDelay 等：会卡住唤醒词/网络/屏幕所有事件，
-    //   所以开临时线程轮询，再 Schedule 回主循环做真正的播放+上报。
-    // ⚠️ 2026-10-20 最终决定：**只记日志，不上报服务端、不播本地音效**。
-    //   两条路都实测走不通，用户确认放弃行驶中拦截的语音反馈：
-    //   ① 服务端上报 —— 官方 xiaozhi-server 不吃 notifications/message。会话活跃时
-    //      上报 payload=250，服务端零回应，随后下发 goodbye 直接关闭音频通道，
-    //      反而是个副作用（可能打断正常对话），所以连上报也一并去掉。
-    //   ② MCP 工具返回 —— 时序上补不回来：大模型在调用工具的同时就流式输出了
-    //      "十秒后停！"，工具结果 4.7 秒后才到，那时这轮对话早已结束。
-    //   ③ 本地「叮」声 —— 用户明确不需要。
-    //   保留的只有"拦停"这一安全行为本身（Motor2WD 里已验证生效）。
-    ESP_LOGW(TAG, "🚧 行驶中被拦 → 已停车（按约定不做语音播报）");
-}
-
-void Application::SetListeningMode(ListeningMode mode) {
-    listening_mode_ = mode;
-    SetDeviceState(kDeviceStateListening);
-}
-
-void Application::Reboot() {
-    ESP_LOGI(TAG, "Rebooting...");
-    // Disconnect the audio channel
-    if (protocol_ && protocol_->IsAudioChannelOpened()) {
-        protocol_->CloseAudioChannel();
-    }
-    protocol_.reset();
-    audio_service_.Stop();
-
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    esp_restart();
-}
-
-bool Application::UpgradeFirmware(const std::string& url, const std::string& version) {
-    auto& board = Board::GetInstance();
-    auto display = board.GetDisplay();
-
-    std::string upgrade_url = url;
-    std::string version_info = version.empty() ? "(Manual upgrade)" : version;
-
-    // Close audio channel if it's open
-    if (protocol_ && protocol_->IsAudioChannelOpened()) {
-        ESP_LOGI(TAG, "Closing audio channel before firmware upgrade");
-        protocol_->CloseAudioChannel();
-    }
-    ESP_LOGI(TAG, "Starting firmware upgrade from URL: %s", upgrade_url.c_str());
-
-    Alert(Lang::Strings::OTA_UPGRADE, Lang::Strings::UPGRADING, "download", Lang::Sounds::OGG_UPGRADE);
-    vTaskDelay(pdMS_TO_TICKS(3000));
-
-    SetDeviceState(kDeviceStateUpgrading);
-
-    std::string message = std::string(Lang::Strings::NEW_VERSION) + version_info;
-    // 在动画表情模式下不显示聊天消息
-    if (!display->IsAnimatedEmotionMode()) {
-        display->SetChatMessage("system", message.c_str());
-    }
-
-    board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
-    audio_service_.Stop();
-    vTaskDelay(pdMS_TO_TICKS(1000));
-
-    bool upgrade_success = Ota::Upgrade(upgrade_url, [display](int progress, size_t speed) {
-        std::thread([display, progress, speed]() {
-            char buffer[32];
-            snprintf(buffer, sizeof(buffer), "%d%% %uKB/s", progress, speed / 1024);
-            display->SetChatMessage("system", buffer);
-        }).detach();
-    });
-
-    if (!upgrade_success) {
-        // Upgrade failed, restart audio service and continue running
-        ESP_LOGE(TAG, "Firmware upgrade failed, restarting audio service and continuing operation...");
-        audio_service_.Start(); // Restart audio service
-        board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER); // Restore power save level
-        Alert(Lang::Strings::ERROR, Lang::Strings::UPGRADE_FAILED, "circle_xmark", Lang::Sounds::OGG_EXCLAMATION);
-        vTaskDelay(pdMS_TO_TICKS(3000));
-        return false;
-    } else {
-        // Upgrade success, reboot immediately
-        ESP_LOGI(TAG, "Firmware upgrade successful, rebooting...");
-        display->SetChatMessage("system", "Upgrade successful, rebooting...");
-        vTaskDelay(pdMS_TO_TICKS(1000)); // Brief pause to show message
-        Reboot();
-        return true;
-    }
-}
-
-void Application::WakeWordInvoke(const std::string& wake_word) {
-    if (!protocol_) {
-        return;
-    }
-
-    auto state = GetDeviceState();
-    
-    if (state == kDeviceStateIdle) {
-        audio_service_.EncodeWakeWord();
-
-        if (!protocol_->IsAudioChannelOpened()) {
-            SetDeviceState(kDeviceStateConnecting);
-            if (!protocol_->OpenAudioChannel()) {
-                audio_service_.EnableWakeWordDetection(true);
-                return;
-            }
-        }
-
-        ESP_LOGI(TAG, "Wake word detected: %s", wake_word.c_str());
-#if CONFIG_USE_AFE_WAKE_WORD || CONFIG_USE_CUSTOM_WAKE_WORD
-        // Encode and send the wake word data to the server
-        while (auto packet = audio_service_.PopWakeWordPacket()) {
-            protocol_->SendAudio(std::move(packet));
-        }
-        // Set the chat state to wake word detected
-        protocol_->SendWakeWordDetected(wake_word);
-        SetListeningMode(aec_mode_ == kAecOff ? kListeningModeAutoStop : kListeningModeRealtime);
-#else
-        // Set flag to play popup sound after state changes to listening
-        // (PlaySound here would be cleared by ResetDecoder in EnableVoiceProcessing)
-        play_popup_on_listening_ = true;
-        SetListeningMode(aec_mode_ == kAecOff ? kListeningModeAutoStop : kListeningModeRealtime);
-#endif
-    } else if (state == kDeviceStateSpeaking) {
-        Schedule([this]() {
-            AbortSpeaking(kAbortReasonNone);
-        });
-    } else if (state == kDeviceStateListening) {   
-        Schedule([this]() {
-            if (protocol_) {
-                protocol_->CloseAudioChannel();
-            }
-        });
-    }
-}
-
-bool Application::CanEnterSleepMode() {
-    if (GetDeviceState() != kDeviceStateIdle) {
-        return false;
-    }
-
-    if (protocol_ && protocol_->IsAudioChannelOpened()) {
-        return false;
-    }
-
-    if (!audio_service_.IsIdle()) {
-        return false;
-    }
-
-    // Now it is safe to enter sleep mode
-    return true;
-}
-
-void Application::SendMcpMessage(std::string payload) {
-    // Always schedule to run in main task for thread safety
-    //   按值 + move：整个链路上 payload 只被"搬"一次，不再复制。
-    //   tools/list 的 payload ~6.5KB，多复制一份就会在 C3 的碎片堆上撞 bad_alloc。
-    Schedule([this, payload = std::move(payload)]() {
-        if (protocol_) {
-            protocol_->SendMcpMessage(payload);
-        }
-    });
-}
-
-void Application::SetAecMode(AecMode mode) {
-    aec_mode_ = mode;
-    Schedule([this]() {
-        auto& board = Board::GetInstance();
-        auto display = board.GetDisplay();
-        switch (aec_mode_) {
-        case kAecOff:
-            audio_service_.EnableDeviceAec(false);
-            display->ShowNotification(Lang::Strings::RTC_MODE_OFF);
-            break;
-        case kAecOnServerSide:
-            audio_service_.EnableDeviceAec(false);
-            display->ShowNotification(Lang::Strings::RTC_MODE_ON);
-            break;
-        case kAecOnDeviceSide:
-            audio_service_.EnableDeviceAec(true);
-            display->ShowNotification(Lang::Strings::RTC_MODE_ON);
-            break;
-        }
-
-        // If the AEC mode is changed, close the audio channel
-        if (protocol_ && protocol_->IsAudioChannelOpened()) {
-            protocol_->CloseAudioChannel();
-        }
-    });
-}
-
-void Application::PlaySound(const std::string_view& sound) {
-    audio_service_.PlaySound(sound);
-}
-
-void Application::ResetProtocol() {
-    Schedule([this]() {
-        // Close audio channel if opened
-        if (protocol_ && protocol_->IsAudioChannelOpened()) {
-            protocol_->CloseAudioChannel();
-        }
-        // Reset protocol
-        protocol_.reset();
-    });
-}
-
-
-void Application::TriggerMotorEmotion(int emotion_type) {
-    // Use the queue system for all motor actions to ensure they all execute
-    switch (emotion_type) {
-        case 1: // 非常短暂的向前（唤醒反馈）
-            QueueMotorAction(4, motor_action_config_.default_speed_percent,
-                           200, "Emotion forward twitch");
-            break;
-        case 2: // 非常短暂的向后（说话反馈）
-            QueueMotorAction(2, motor_action_config_.default_speed_percent,
-                           150, "Emotion backward twitch");
-            break;
-        case 3: // 左右快摆（顽皮 / 笑 / 眨眼）
-            // Quick left-right wiggle
-            QueueMotorAction(3, motor_action_config_.default_speed_percent,
-                           motor_action_config_.wiggle_duration_ms / 6, "Emotion left wiggle");
-            QueueMotorAction(1, motor_action_config_.default_speed_percent,
-                           motor_action_config_.wiggle_duration_ms / 6, "Emotion right wiggle");
-            break;
-        case 4: // 轻点/点头（喜欢 / 自信）
-            QueueMotorAction(4, motor_action_config_.default_speed_percent,
-                           motor_action_config_.forward_duration_ms / 6, "Emotion nod forward");
-            break;
-        case 5: // 轻微倾斜/停顿（困惑 / 尴尬 / 思考）
-            QueueMotorAction(3, motor_action_config_.default_speed_percent / 2,
-                           motor_action_config_.left_turn_duration_ms / 4, "Emotion confused left");
-            QueueMotorAction(1, motor_action_config_.default_speed_percent / 2,
-                           motor_action_config_.right_turn_duration_ms / 4, "Emotion confused right");
-            break;
-        case 6: // 突然/强烈动作（惊讶 / 震惊 / 生气）
-            QueueMotorAction(2, motor_action_config_.default_speed_percent,
-                           motor_action_config_.backward_duration_ms / 6, "Emotion shocked back");
-            QueueMotorAction(4, motor_action_config_.default_speed_percent,
-                           motor_action_config_.forward_duration_ms / 6, "Emotion shocked forward");
-            break;
-        case 7: // 唤醒反馈：前进后退平衡（最高优先级）
-            ESP_LOGI("Application", "唤醒电机反馈：前进后退平衡");
-            QueueMotorAction(4, DecorativeSpeed(50), 200, "Wake balance forward");
-            QueueMotorAction(2, DecorativeSpeed(50), 200, "Wake balance backward");
-            break;
-        case 8: // 开始说话反馈：向前（最高优先级）
-            ESP_LOGI("Application", "开始说话电机反馈");
-            QueueMotorAction(4, DecorativeSpeed(60), 250, "Start speaking forward");
-            break;
-        case 9: // 结束说话反馈：向后（最高优先级）
-            ESP_LOGI("Application", "结束说话电机反馈");
-            QueueMotorAction(2, DecorativeSpeed(55), 220, "End speaking backward");
-            break;
-        default:
-            ESP_LOGW("Application", "未知的情感动作类型: %d", emotion_type);
-            break;
-    }
-}
-
-// Global function for motor control with duration (used by CompactWifiBoard)
-// Priority levels: 0=low (emotion), 1=medium (speech), 2=high (MCP commands)
-extern "C" void HandleMotorActionForApplication(int direction, int speed, int duration_ms, int priority) {
-    // Get Application instance and handle motor action
-    Application& app = Application::GetInstance();
-    app.HandleMotorActionWithDuration(direction, speed, duration_ms, priority);
-}
-
-// ────────────────────────────────────────────────────────────────────────
-//  WebServer "控制模式" 钩子：禁用 / 恢复对话
-//   enable = true  → 用户在网页按了"控制模式"，要彻底关掉对话
-//                     （停 listening + 关 wake word + 停表情音播放）
-//   enable = false → 退出控制模式，恢复 wake word
-// ────────────────────────────────────────────────────────────────────────
-// 控制模式（网页遥控）是否激活。OnControlModeChange 是 extern "C" 自由函数，
-//   拿不到 this，所以用文件内静态变量记录，供 IsControlModeActive() 查询。
-static bool g_control_mode_active = false;
-
-bool Application::IsControlModeActive() const {
-    return g_control_mode_active;
-}
-
-extern "C" void OnControlModeChange(bool enable) {
-    Application& app = Application::GetInstance();
-    auto& audio = app.GetAudioService();
-    auto display = Board::GetInstance().GetDisplay();
-    g_control_mode_active = enable;
-    if (enable) {
-        ESP_LOGW("Application", "Control mode ON → disable chat (wake word + listening)");
-        // 停当前 listening（如果是 listening 状态）
-        app.StopListening();
-        // 关 wake word
-        audio.EnableWakeWordDetection(false);
-        // 关表情音（避免欢迎语之类）
-        audio.EnableVoiceProcessing(false);
-        // 屏幕：时钟 → 表情画面（遥控时实时变脸，不再是呆板时钟）
-        display->ShowClock(false);
-        display->SetAnimatedEmotionMode(true);
-        display->SetEmotion("happy");
-        // ⚠️ WiFi 省电必须切到 PERFORMANCE(WIFI_PS_NONE)：
-        //   待机默认是 LOW_POWER(WIFI_PS_MAX_MODEM)，STA 只在 DTIM beacon 醒来收包，
-        //   网页每条摇杆报文会被推迟 100~300ms 且抖动 —— 这是遥控"延迟/发飘"的主因，
-        //   设备侧处理其实是同步的（httpd 收到就 Drive，无队列）。
-        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
-    } else {
-        ESP_LOGW("Application", "Control mode OFF → re-enable chat");
-        // ⚠️ 真正的根因：DeviceStateMachine::TransitionTo() 对"已是目标状态"
-        //   直接 return true、不触发 NotifyStateChange()（见 device_state_machine.cc
-        //   第 111-114 行）→ HandleStateChangedEvent() 根本不会被调用 →
-        //   idle 分支里那句 EnableWakeWordDetection(true) 永远执行不到。
-        //   而进控制模式只调 StopListening() + EnableWakeWordDetection(false)，
-        //   device_state_ 一直还停在 idle，于是退出时 SetDeviceState(idle) 是空操作。
-        //   症状完全对得上：退出后喊不醒；但点一次"唤醒"（idle→listening，真转换）
-        //   再点一次"退出"（listening→idle，真转换）就恢复了。
-        //   修复：不再依赖状态机"是否真的发生了转换"，这里显式执行 idle 的恢复动作，
-        //   与 HandleStateChangedEvent() 的 kDeviceStateIdle 分支保持一致。
-        audio.EnableVoiceProcessing(false);     // 待机只跑 wake word，不跑 ASR
-        audio.EnableWakeWordDetection(true);    // ← 关键：重新打开唤醒检测
-        // 状态机同步回 idle（若控制期间被推到 listening / speaking）
-        if (app.GetDeviceState() != kDeviceStateIdle) {
-            app.SetDeviceState(kDeviceStateIdle);
-        }
-        // 屏幕：表情 → 恢复待机时钟
-        display->SetAnimatedEmotionMode(false);
-        display->SetEmotion("neutral");
-        display->ShowClock(true);
-        // 退出遥控 → 回到省电档（省电只在"人在开车"时让路）
-        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
-    }
-}
-
-// ────────────────────────────────────────────────────────────────────────
-//  WebServer "接线修正" 钩子：保存 swap_lr / inv_l / inv_r 到 NVS
-//   motor 自身 invert/swap flag 已由 web_server 直接调弱符号立即生效
-//   本函数只负责把同一组值持久化，重启不丢
-// ────────────────────────────────────────────────────────────────────────
-extern "C" void OnMotorCalibChanged(bool swap_lr, bool inv_l, bool inv_r) {
-    // 持久化到 m_* 键（motor_controller 专用，与 4 象限配置完全独立）
-    //   motor 自身的 flag 已由 web_server 直接调 SetMotor* 弱符号立即生效
-    Settings settings("motor_config", true);
-    settings.SetBool("m_swap", swap_lr);
-    settings.SetBool("m_inv_l", inv_l);
-    settings.SetBool("m_inv_r", inv_r);
-    ESP_LOGW("Application", "Motor calib persisted: m_swap=%d m_inv_l=%d m_inv_r=%d", swap_lr, inv_l, inv_r);
-}
-
-// ──────────────────────────────────────────────────────────────────────
-//  外部（语音 / MCP）动作忙窗口
-// ──────────────────────────────────────────────────────────────────────
-void Application::MarkExternalMotorBusy(uint32_t duration_ms) {
-    // 多给 150ms 余量：duration 到点后电机还要 ramp 下来，
-    // 立刻解除会被下一个装饰性动作插队。
-    uint32_t until = xTaskGetTickCount() + pdMS_TO_TICKS(duration_ms + 150);
-    external_motor_busy_until_.store(until);
-    ESP_LOGI(TAG, "外部电机动作占用 %ums（期间装饰性动作跳过）", (unsigned)duration_ms);
-}
-
-bool Application::IsExternalMotorBusy() const {
-    // 用有符号差值比较，避免 tick 计数回绕导致的误判
-    return (int32_t)(external_motor_busy_until_.load() - xTaskGetTickCount()) > 0;
-}
-
-// ──────────────────────────────────────────────────────────────────────
-//  C 接口包装：板级 MCP 工具 / web_server 不 include application.h，
-//  用 extern "C" 声明后直接调用（与 HandleMotorActionForApplication 同套路）。
-// ──────────────────────────────────────────────────────────────────────
-extern "C" void MarkMotorBusyForApp(uint32_t duration_ms) {
-    Application::GetInstance().MarkExternalMotorBusy(duration_ms);
-}
-
-extern "C" int GetGlobalMaxSpeedPct() {
-    return Application::GetInstance().GetGlobalMaxSpeedPercent();
-}
-
-// 装饰性动作的速度基准补偿（说明见 application.h）。
-//   反算公式：传给下层的值 × 滑块/100 = 期望的最终速度
-//             ⇒ 传值 = 期望速度 × 100 / 滑块
-//   滑块越小，反算出来的传值越大，最终速度被压回滑块值本身。
-int Application::DecorativeSpeed(int cap_pct) const {
-    int limit = GetGlobalMaxSpeedPercent();
-    if (limit <= 0) limit = 100;
-    int v = cap_pct * 100 / limit;
-    if (v > 100) v = 100;
-    if (v < 1) v = 1;
-    return v;
-}
-
-// 全局速度上限变化时通知板级：把值同步进 Motor2WD 的汇流点（ApplyTarget）。
-//   弱符号 —— 没有电机的板型不实现，行为完全不变。
-//   ⚠️ 只改 Application 里的配置是不够的：Motor2WD 拿不到这个值的话，
-//      探索模式硬编码的 Drive(0,-40)、原地转、动作序列仍然绕过滑条。
-extern "C" void OnGlobalMaxSpeedChanged(int pct) __attribute__((weak));
-
-extern "C" void SetGlobalMaxSpeedPct(int pct) {
-    Application::GetInstance().SetGlobalMaxSpeedPercent(pct);
-}
-
-// 全局速度上限（网页「🐢 速度」滑条）—— 写 NVS，断电保持
-void Application::SetGlobalMaxSpeedPercent(int pct) {
-    if (pct < 30) pct = 30;
-    if (pct > 100) pct = 100;
-    // 值没变就别写 NVS：网页滑条拖动时前端已做防抖，但页面重连/多标签
-    //   仍可能重复下发同一个值，而每次 nvs_commit 都是一次 flash 操作
-    //   （擦写期间整个核停顿）—— 遥控进行中撞上就是一次明显的卡顿。
-    if (pct == motor_action_config_.max_speed_percent) return;
-    motor_action_config_.max_speed_percent = pct;
-    // 同步给电机层（汇流点限速），这样连探索模式的硬编码动作也受控
-    if (OnGlobalMaxSpeedChanged) OnGlobalMaxSpeedChanged(pct);
-    Settings settings("motor_config", true);
-    settings.SetInt("max_spd", pct);
-    ESP_LOGI(TAG, "全局速度上限设为 %d%%（已写入 NVS）", pct);
-}
-
-void Application::QueueMotorAction(int direction, int speed, int duration_ms, const std::string& description) {
-    // ── 外部（语音 / MCP）动作正在执行 → 丢弃装饰性动作 ──────────────
-    //   MCP 工具直接调 motor_->Execute()/Drive() 绕过本队列；本队列里的
-    //   唤醒反馈 / 说话反馈 / 表情 twitch 会抢占并 StopRealtimeMotorControl()
-    //   把它掐断 —— 实测"前进 4 秒"在 300ms 后被 200ms 的 Emotion twitch
-    //   覆盖并停止，用户感知就是"只动一下"、"转圈只转一点点"。
-    //   窗口内直接丢弃装饰性动作，让语音指令完整跑完。
-    if (IsExternalMotorBusy()) {
-        ESP_LOGW(TAG, "跳过装饰动作 '%s'：语音/MCP 指令执行中", description.c_str());
-        return;
-    }
-
-    ESP_LOGI(TAG, "Queue motor action: %s (direction=%d, speed=%d, duration=%dms)",
-             description.c_str(), direction, speed, duration_ms);
-
-    // Add action to queue
-    {
-        std::lock_guard<std::mutex> lock(motor_queue_mutex_);
-        motor_action_queue_.push({direction, speed, duration_ms, description});
-    }
-
-    // Start executor if not running
-    if (!motor_executor_running_) {
-        motor_executor_running_ = true;
-        xTaskCreate([](void* param) {
-            Application* app = static_cast<Application*>(param);
-            app->ExecuteMotorActionQueue();
-        }, "motor_executor", 8192, this, tskIDLE_PRIORITY + 1, NULL);
-    }
-}
-
-void Application::ExecuteMotorActionQueue() {
-    ESP_LOGI(TAG, "Motor action queue executor started");
-
-    while (true) {
-        MotorAction action;
-        bool has_action = false;
-
-        // Get next action from queue
-        {
-            std::lock_guard<std::mutex> lock(motor_queue_mutex_);
-            if (!motor_action_queue_.empty()) {
-                action = motor_action_queue_.front();
-                motor_action_queue_.pop();
-                has_action = true;
-            }
-        }
-
-        if (has_action) {
-            ESP_LOGI(TAG, "Executing queued motor action: %s", action.description.c_str());
-
-            // Execute the action synchronously
-            SetRealtimeMotorCommand(action.direction, action.speed);
-            if (action.duration_ms > 0) {
-                vTaskDelay(pdMS_TO_TICKS(action.duration_ms));
-            }
-            StopRealtimeMotorControl();
-
-            // Small delay between actions
-            vTaskDelay(pdMS_TO_TICKS(50));
-        } else {
-            // No more actions, check again after a short delay
-            vTaskDelay(pdMS_TO_TICKS(10));
-        }
-    }
-}
-
-void Application::HandleMotorActionWithDuration(int direction, int speed, int duration_ms, int priority) {
-    ESP_LOGI(TAG, "Motor action with duration: direction=%d, speed=%d, duration=%dms, priority=%d", direction, speed, duration_ms, priority);
-
-    // Check if there's already a motor action in progress
-    if (realtime_control_active_.load()) {
-        int current_priority = current_motor_priority_.load();
-        if (priority >= current_priority) {
-            ESP_LOGW(TAG, "Higher/equal priority motor action (new:%d >= current:%d), canceling previous action", priority, current_priority);
-            StopRealtimeMotorControl();
-            // Give a small delay for the previous action to stop
-            vTaskDelay(pdMS_TO_TICKS(50));
-        } else {
-            ESP_LOGW(TAG, "Lower priority motor action (new:%d < current:%d), queuing instead", priority, current_priority);
-            // Queue the action to ensure it gets executed eventually
-            std::string desc = "Queued action (dir=" + std::to_string(direction) +
-                             ", speed=" + std::to_string(speed) +
-                             ", duration=" + std::to_string(duration_ms) + "ms, pri=" + std::to_string(priority) + ")";
-            QueueMotorAction(direction, speed, duration_ms, desc);
-            return;
-        }
-    }
-
-    // Set the current priority
-    current_motor_priority_.store(priority);
-
-    // Start the motor action
-    SetRealtimeMotorCommand(direction, speed);
-
-    // Schedule auto-stop after duration
-    if (duration_ms > 0) {
-        // Use a task to handle the delay and stop
-        auto stop_task = [](void* params) -> void {
-            auto* timing_params = static_cast<std::tuple<int, int, Application*>*>(params);
-            auto [duration, priority, app] = *timing_params;
-            delete timing_params;
-
-            vTaskDelay(pdMS_TO_TICKS(duration));
-            // Stop the motor control after the specified duration
-            // This is a simple approach: just stop whatever is running
-            app->StopRealtimeMotorControl();
-            vTaskDelete(NULL);
-        };
-
-        auto* params = new std::tuple<int, int, Application*>(duration_ms, priority, this);
-        xTaskCreate(stop_task, "motor_stop", 2048, params, tskIDLE_PRIORITY + 1, NULL);
-    }
-}
-
-void Application::HandleWebMotorControl(int direction, int speed) {
-    // 网页遥控：每次都刷新心跳时间戳（客户端约 100ms 一发心跳）
-    last_web_command_ms_.store(esp_timer_get_time() / 1000);
-    if (speed > 0 && direction != 0) {
-        web_motor_active_.store(true);
-        StartWebMotorWatchdog();
-    }
-
-    // 如果速度为0或方向为0，停止实时控制并停止电机
-    if (speed == 0 || direction == 0) {
-        web_motor_active_.store(false);
-        StopRealtimeMotorControl();
-        return;
-    }
-
-    // 直接实时控制电机（绕过队列）
-    SetRealtimeMotorCommand(direction, speed);
-}
-
-void Application::StartWebMotorWatchdog() {
-    // 单例启动：网页遥控心跳看门狗（客户端断连 600ms 后自动停车）
-    if (web_motor_watchdog_started_.exchange(true)) {
-        return;
-    }
-    auto task = [](void* arg) {
-        auto* app = static_cast<Application*>(arg);
-        while (true) {
-            if (app->web_motor_active_.load()) {
-                int64_t now = esp_timer_get_time() / 1000;
-                int64_t last = app->last_web_command_ms_.load();
-                if (now - last > 600) {
-                    ESP_LOGW("Application", "网页遥控心跳超时(%.0lldms)，自动停车", (long long)(now - last));
-                    app->web_motor_active_.store(false);
-                    app->StopRealtimeMotorControl();
-                }
-            }
-            vTaskDelay(pdMS_TO_TICKS(100));
-        }
-    };
-    xTaskCreate(task, "web_motor_wd", 2048, this, 3, nullptr);
-}
-
-void Application::SetRealtimeMotorCommand(int direction, int speed) {
-    ESP_LOGI(TAG, "SetRealtimeMotorCommand: direction=%d speed=%d", direction, speed);
-
-    // C3 小车板：转发给 Motor2WD（HandleMotorExecuteByEnum），绝不碰自己的
-    // LEDC 通道 0-3（那会抢走 Motor2WD 的 PWM 通道导致全部电机控制失效）
-    // direction 语义转换：4 象限 (1=右转,2=后退,3=左转,4=前进) →
-    //                     MotorDir (1=前进,2=后退,3=左转,4=右转)
-    if (HandleMotorExecuteByEnum) {
-        int md = 0;
-        switch (direction) {
-            case 1: md = 4; break;  // 4 象限"右转" → MOTOR_TURN_RIGHT
-            case 2: md = 2; break;  // "后退" → MOTOR_BACKWARD
-            case 3: md = 3; break;  // "左转" → MOTOR_TURN_LEFT
-            case 4: md = 1; break;  // "前进" → MOTOR_FORWARD
-            default: break;        // 0/其他 → 不动（下方 realtime 标志仍更新）
-        }
-        if (md > 0) HandleMotorExecuteByEnum(md, speed, 0);
-        realtime_control_active_.store(true);
-        return;
-    }
-
-    // 标记实时控制开启
-    realtime_control_active_.store(true);
-
-    // 线程安全地初始化GPIO（仅第一次）
-    {
-        std::lock_guard<std::mutex> lock(motor_gpio_init_mutex_);
-        if (!motor_gpio_initialized_member_) {
-            gpio_config_t io_conf = {};
-            io_conf.intr_type = GPIO_INTR_DISABLE;
-            io_conf.mode = GPIO_MODE_OUTPUT;
-            io_conf.pin_bit_mask = (1ULL << MOTOR_LF_GPIO) | (1ULL << MOTOR_LB_GPIO) | (1ULL << MOTOR_RF_GPIO) | (1ULL << MOTOR_RB_GPIO);
-            io_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
-            io_conf.pull_up_en = GPIO_PULLUP_DISABLE;
-            if (gpio_config(&io_conf) == ESP_OK) {
-                motor_gpio_initialized_member_ = true;
-                ESP_LOGI(TAG, "实时控制: 电机GPIO初始化成功");
-            } else {
-                ESP_LOGE(TAG, "实时控制: 电机GPIO初始化失败");
-                return;
-            }
-        }
-    }
-
-    // 初始化并使用 PWM（LEDC）控制占空比以实现速度控制
-    if (!motor_pwm_initialized_member_) {
-        InitMotorPwm();
-    }
-
-    // 逻辑方向 -> 四路开关（LF/LB/RF/RB）
-    bool lf = false, lb = false, rf = false, rb = false;
-    switch (direction) {
-        case 1: lf = true; rb = true; break;  // 右转: 左前 + 右后
-        case 2: lb = true; rb = true; break;  // 后退: 左后 + 右后
-        case 3: lb = true; rf = true; break;  // 左转: 左后 + 右前
-        case 4: lf = true; rf = true; break;  // 前进: 左前 + 右前
-        default: break;
-    }
-
-    // 接线修正重映射（控制页可配，无需改线）
-    const auto& mc = motor_action_config_;
-    if (mc.invert_left)  std::swap(lf, lb);
-    if (mc.invert_right) std::swap(rf, rb);
-    if (mc.swap_lr)      { std::swap(lf, rf); std::swap(lb, rb); }
-
-    if (motor_pwm_initialized_member_) {
-        uint32_t max_duty = (1 << pwm_resolution_bits_) - 1;
-        uint32_t duty = (speed * max_duty) / 100;
-
-        // ledc fade 平滑过渡：目标通道设为目标占空比，其余归零
-        auto set_ch = [&](ledc_channel_t ch, bool on) {
-            ledc_set_fade_with_time(LEDC_LOW_SPEED_MODE, ch, on ? duty : 0, pwm_ramp_ms_);
-            ledc_fade_start(LEDC_LOW_SPEED_MODE, ch, LEDC_FADE_NO_WAIT);
-        };
-#if SOC_LEDC_CHANNEL_NUM >= 8
-        set_ch(LEDC_CHANNEL_4, lf);  // LF
-        set_ch(LEDC_CHANNEL_5, lb);  // LB
-        set_ch(LEDC_CHANNEL_6, rf);  // RF
-        set_ch(LEDC_CHANNEL_7, rb);  // RB
-#else
-        set_ch(LEDC_CHANNEL_0, lf);  // LF  (C3: 只有 6 路通道，避开背光/无背光直接用 0-3)
-        set_ch(LEDC_CHANNEL_1, lb);  // LB
-        set_ch(LEDC_CHANNEL_2, rf);  // RF
-        set_ch(LEDC_CHANNEL_3, rb);  // RB
-#endif
-    } else {
-        // 回退到 GPIO 控制（如果 PWM 未初始化）
-        if (motor_gpio_initialized_member_) {
-            gpio_set_level(MOTOR_LF_GPIO, lf ? 1 : 0);
-            gpio_set_level(MOTOR_LB_GPIO, lb ? 1 : 0);
-            gpio_set_level(MOTOR_RF_GPIO, rf ? 1 : 0);
-            gpio_set_level(MOTOR_RB_GPIO, rb ? 1 : 0);
-        }
-    }
-}
-
-void Application::StopRealtimeMotorControl() {
-    ESP_LOGI(TAG, "StopRealtimeMotorControl");
-    realtime_control_active_.store(false);
-    current_motor_priority_.store(0); // Reset priority
-
-    // C3 小车板：用 Motor2WD 停车（绝不能 fade 自己的 LEDC 通道 0-3，
-    // 那正是 Motor2WD 在用的通道，fade 会把正在跑的占空比清零）
-    if (HandleMotorStop) {
-        HandleMotorStop();
-        return;
-    }
-    if (motor_pwm_initialized_member_) {
-        // 平滑降到 0
-#if SOC_LEDC_CHANNEL_NUM >= 8
-        ledc_set_fade_with_time(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_4, 0, pwm_ramp_ms_);
-        ledc_fade_start(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_4, LEDC_FADE_NO_WAIT);
-        ledc_set_fade_with_time(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_5, 0, pwm_ramp_ms_);
-        ledc_fade_start(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_5, LEDC_FADE_NO_WAIT);
-        ledc_set_fade_with_time(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_6, 0, pwm_ramp_ms_);
-        ledc_fade_start(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_6, LEDC_FADE_NO_WAIT);
-        ledc_set_fade_with_time(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_7, 0, pwm_ramp_ms_);
-        ledc_fade_start(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_7, LEDC_FADE_NO_WAIT);
-#else
-        ledc_set_fade_with_time(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0, pwm_ramp_ms_);
-        ledc_fade_start(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, LEDC_FADE_NO_WAIT);
-        ledc_set_fade_with_time(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, 0, pwm_ramp_ms_);
-        ledc_fade_start(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, LEDC_FADE_NO_WAIT);
-        ledc_set_fade_with_time(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2, 0, pwm_ramp_ms_);
-        ledc_fade_start(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2, LEDC_FADE_NO_WAIT);
-        ledc_set_fade_with_time(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_3, 0, pwm_ramp_ms_);
-        ledc_fade_start(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_3, LEDC_FADE_NO_WAIT);
-#endif
-    } else if (motor_gpio_initialized_member_) {
-        gpio_set_level(MOTOR_LF_GPIO, 0);
-        gpio_set_level(MOTOR_LB_GPIO, 0);
-        gpio_set_level(MOTOR_RF_GPIO, 0);
-        gpio_set_level(MOTOR_RB_GPIO, 0);
-    }
-    // Removed queue cleanup - now using unified PWM system
-}
-
-void Application::InitMotorPwm() {
-    if (motor_pwm_initialized_member_) return;
-
-    // 电机 PWM 使用 LEDC_TIMER_1 + 通道 4-7，与背光（TIMER_0/CH0/GPIO17）完全隔离，
-    // 否则通道被抢会导致屏幕背光熄灭（唤醒后黑屏的根因）
-    ledc_timer_config_t ledc_timer = {};
-    ledc_timer.speed_mode = LEDC_LOW_SPEED_MODE;
-    ledc_timer.duty_resolution = (ledc_timer_bit_t)pwm_resolution_bits_;
-    ledc_timer.timer_num = LEDC_TIMER_1;
-    ledc_timer.freq_hz = (uint32_t)pwm_freq_hz_;
-    ledc_timer.clk_cfg = LEDC_AUTO_CLK;
-    if (ledc_timer_config(&ledc_timer) != ESP_OK) {
-        ESP_LOGE(TAG, "InitMotorPwm: ledc_timer_config failed");
-        return;
-    }
-
-    // Channel configs: LF/LB/RF/RB 映射到 4 路 LEDC 通道
-    // - S3 (8 路): 用 4-7，避开背光 LEDC_CHANNEL_0/GPIO17
-    // - C3 (6 路): 用 0-3
-    // Configure each channel; zero-init struct to avoid uninitialized fields
-    ledc_channel_config_t ch = {};
-    ch.gpio_num = MOTOR_LF_GPIO;
-    ch.speed_mode = LEDC_LOW_SPEED_MODE;
-#if SOC_LEDC_CHANNEL_NUM >= 8
-    ch.channel = LEDC_CHANNEL_4;
-#else
-    ch.channel = LEDC_CHANNEL_0;
-#endif
-    ch.timer_sel = LEDC_TIMER_1;
-    ch.duty = 0;
-    ch.hpoint = 0;
-    if (ledc_channel_config(&ch) != ESP_OK) {
-        ESP_LOGE(TAG, "InitMotorPwm: ledc_channel_config ch0 failed");
-    }
-
-    ch = {};
-    ch.gpio_num = MOTOR_LB_GPIO;
-    ch.speed_mode = LEDC_LOW_SPEED_MODE;
-#if SOC_LEDC_CHANNEL_NUM >= 8
-    ch.channel = LEDC_CHANNEL_5;
-#else
-    ch.channel = LEDC_CHANNEL_1;
-#endif
-    ch.timer_sel = LEDC_TIMER_1;
-    ch.duty = 0;
-    ch.hpoint = 0;
-    if (ledc_channel_config(&ch) != ESP_OK) {
-        ESP_LOGE(TAG, "InitMotorPwm: ledc_channel_config ch1 failed");
-    }
-
-    ch = {};
-    ch.gpio_num = MOTOR_RF_GPIO;
-    ch.speed_mode = LEDC_LOW_SPEED_MODE;
-#if SOC_LEDC_CHANNEL_NUM >= 8
-    ch.channel = LEDC_CHANNEL_6;
-#else
-    ch.channel = LEDC_CHANNEL_2;
-#endif
-    ch.timer_sel = LEDC_TIMER_1;
-    ch.duty = 0;
-    ch.hpoint = 0;
-    if (ledc_channel_config(&ch) != ESP_OK) {
-        ESP_LOGE(TAG, "InitMotorPwm: ledc_channel_config ch2 failed");
-    }
-
-    ch = {};
-    ch.gpio_num = MOTOR_RB_GPIO;
-    ch.speed_mode = LEDC_LOW_SPEED_MODE;
-#if SOC_LEDC_CHANNEL_NUM >= 8
-    ch.channel = LEDC_CHANNEL_7;
-#else
-    ch.channel = LEDC_CHANNEL_3;
-#endif
-    ch.timer_sel = LEDC_TIMER_1;
-    ch.duty = 0;
-    ch.hpoint = 0;
-    if (ledc_channel_config(&ch) != ESP_OK) {
-        ESP_LOGE(TAG, "InitMotorPwm: ledc_channel_config ch3 failed");
-    }
-    // Install fade service for smooth transitions
-    if (ledc_fade_func_install(0) != ESP_OK) {
-        ESP_LOGW(TAG, "InitMotorPwm: ledc_fade_func_install failed or already installed");
-    }
-
-    motor_pwm_initialized_member_ = true;
-    ESP_LOGI(TAG, "InitMotorPwm: initialized (freq=%dHz, bits=%d, ramp=%dms)", pwm_freq_hz_, pwm_resolution_bits_, pwm_ramp_ms_);
-}
-
-// TriggerMotorEmotion 说明（中文）：
-// 该函数将情感命令放入 motor_control_queue_，由 MotorControlTask 异步执行。
-// 通过队列方式可以保证所有电机动作在同一任务中串行执行，避免并发冲突和阻塞主线程。
-
-void Application::LoadMotorActionConfig() {
-    Settings settings("motor_config", true);
-
-    // 同步到 motor 自身的 invert/swap flag（弱符号 — 文件顶部声明）
-
-    motor_action_config_.forward_duration_ms = settings.GetInt("forward_ms", 5000);
-    motor_action_config_.backward_duration_ms = settings.GetInt("backward_ms", 5000);
-    motor_action_config_.left_turn_duration_ms = settings.GetInt("left_turn_ms", 600);
-    motor_action_config_.right_turn_duration_ms = settings.GetInt("right_turn_ms", 600);
-    motor_action_config_.spin_duration_ms = settings.GetInt("spin_ms", 2500);
-    motor_action_config_.wiggle_duration_ms = settings.GetInt("wiggle_ms", 600);
-    motor_action_config_.dance_duration_ms = settings.GetInt("dance_ms", 1500);
-    motor_action_config_.quick_forward_duration_ms = settings.GetInt("quick_fwd_ms", 5000);
-    motor_action_config_.quick_backward_duration_ms = settings.GetInt("quick_bwd_ms", 5000);
-    motor_action_config_.default_speed_percent = settings.GetInt("def_speed_pct", 100);
-    motor_action_config_.max_speed_percent = settings.GetInt("max_spd", 100);
-    // ⚠️ 从 NVS 直接恢复出来的值**不会**经过 SetGlobalMaxSpeedPercent()，
-    //   于是电机层（ApplyTarget 汇流点）仍是默认 100% —— 开机后到用户第一次
-    //   拖滑条之前，限速形同不存在。这里补一次同步。
-    //   此时 Application 已构造完成，回调是安全的（board 初始化阶段不行，
-    //   那里调 GetGlobalMaxSpeedPct() 会循环依赖卡死启动）。
-    if (OnGlobalMaxSpeedChanged) {
-        OnGlobalMaxSpeedChanged(motor_action_config_.max_speed_percent);
-    }
-    // 打印实际生效的全局速度上限（NVS 里持久化的值）。
-    //   ⚠️ 这是排查"动作怎么这么慢"的第一手信息：滑块值是从 NVS 恢复的，
-    //     上一轮拖到 30% 后断电也还在 30%，所有动作（含语音"前进"）都会被
-    //     乘上它。看到这里不是 100 就说明滑条位置低，不是代码问题。
-
-    motor_action_config_.swap_lr = settings.GetBool("swap_lr", false);
-    motor_action_config_.invert_left = settings.GetBool("inv_l", false);
-    motor_action_config_.invert_right = settings.GetBool("inv_r", false);
-
-    // 电机自身接线修正（网页"接线修正"面板写入的 m_* 键）
-    //   注意：这是独立于上面 swap_lr/inv_l/inv_r 的一套配置！
-    //   上面那套只作用于 Application 4 象限路径（direction=1右转/2后退/3左转/4前进）；
-    //   m_* 这套只作用于 motor_controller（web 按钮/摇杆/MCP/表情动作）。
-    //   两套语义不同（4 象限的"1"是右转，motor 的"1"是前进），绝不能互相同步！
-    bool m_swap  = settings.GetBool("m_swap", false);
-    bool m_inv_l = settings.GetBool("m_inv_l", false);
-    bool m_inv_r = settings.GetBool("m_inv_r", false);
-    if (SetMotorInvertLeft)  SetMotorInvertLeft(m_inv_l);
-    if (SetMotorInvertRight) SetMotorInvertRight(m_inv_r);
-    if (SetMotorSwapLr)      SetMotorSwapLr(m_swap);
-    ESP_LOGI(TAG, "  电机接线修正(m_*): swap=%d inv_l=%d inv_r=%d", m_swap, m_inv_l, m_inv_r);
-
-    ESP_LOGI(TAG, "加载电机动作配置:");
-    ESP_LOGI(TAG, "  前进时间: %d ms", motor_action_config_.forward_duration_ms);
-    ESP_LOGI(TAG, "  后退时间: %d ms", motor_action_config_.backward_duration_ms);
-    ESP_LOGI(TAG, "  左转时间: %d ms", motor_action_config_.left_turn_duration_ms);
-    ESP_LOGI(TAG, "  右转时间: %d ms", motor_action_config_.right_turn_duration_ms);
-    ESP_LOGI(TAG, "  转圈时间: %d ms", motor_action_config_.spin_duration_ms);
-    ESP_LOGI(TAG, "  摆动时间: %d ms", motor_action_config_.wiggle_duration_ms);
-    ESP_LOGI(TAG, "  跳舞时间: %d ms", motor_action_config_.dance_duration_ms);
-    ESP_LOGI(TAG, "  快速前进时间: %d ms", motor_action_config_.quick_forward_duration_ms);
-    ESP_LOGI(TAG, "  快速后退时间: %d ms", motor_action_config_.quick_backward_duration_ms);
-    ESP_LOGI(TAG, "  默认速度: %d%%", motor_action_config_.default_speed_percent);
-    // ⚠️ 滑块值从 NVS 持久化恢复：上一轮拖到 30% 后断电也还在 30%，
-    //   所有动作（含语音"前进"、探索、跳舞）都会被乘上它。
-    //   这里打印出来 —— 看到不是 100 就说明是滑条位置低，不是代码问题。
-    ESP_LOGW(TAG, "  全局速度上限(滑条): %d%%", motor_action_config_.max_speed_percent);
-    ESP_LOGI(TAG, "  接线修正: swap_lr=%d invert_left=%d invert_right=%d",
-             motor_action_config_.swap_lr, motor_action_config_.invert_left, motor_action_config_.invert_right);
-}
-
-void Application::SaveMotorActionConfig() {
-    Settings settings("motor_config", true);
-
-    settings.SetInt("forward_ms", motor_action_config_.forward_duration_ms);
-    settings.SetInt("backward_ms", motor_action_config_.backward_duration_ms);
-    settings.SetInt("left_turn_ms", motor_action_config_.left_turn_duration_ms);
-    settings.SetInt("right_turn_ms", motor_action_config_.right_turn_duration_ms);
-    settings.SetInt("spin_ms", motor_action_config_.spin_duration_ms);
-    settings.SetInt("wiggle_ms", motor_action_config_.wiggle_duration_ms);
-    settings.SetInt("dance_ms", motor_action_config_.dance_duration_ms);
-    settings.SetInt("quick_fwd_ms", motor_action_config_.quick_forward_duration_ms);
-    settings.SetInt("quick_bwd_ms", motor_action_config_.quick_backward_duration_ms);
-    settings.SetInt("def_speed_pct", motor_action_config_.default_speed_percent);
-    settings.SetInt("max_spd", motor_action_config_.max_speed_percent);
-    settings.SetBool("swap_lr", motor_action_config_.swap_lr);
-    settings.SetBool("inv_l", motor_action_config_.invert_left);
-    settings.SetBool("inv_r", motor_action_config_.invert_right);
-
-    ESP_LOGI(TAG, "保存电机动作配置:");
-    ESP_LOGI(TAG, "  前进时间: %d ms", motor_action_config_.forward_duration_ms);
-    ESP_LOGI(TAG, "  后退时间: %d ms", motor_action_config_.backward_duration_ms);
-    ESP_LOGI(TAG, "  左转时间: %d ms", motor_action_config_.left_turn_duration_ms);
-    ESP_LOGI(TAG, "  右转时间: %d ms", motor_action_config_.right_turn_duration_ms);
-    ESP_LOGI(TAG, "  转圈时间: %d ms", motor_action_config_.spin_duration_ms);
-    ESP_LOGI(TAG, "  摆动时间: %d ms", motor_action_config_.wiggle_duration_ms);
-    ESP_LOGI(TAG, "  跳舞时间: %d ms", motor_action_config_.dance_duration_ms);
-    ESP_LOGI(TAG, "  快速前进时间: %d ms", motor_action_config_.quick_forward_duration_ms);
-    ESP_LOGI(TAG, "  快速后退时间: %d ms", motor_action_config_.quick_backward_duration_ms);
-    ESP_LOGI(TAG, "  默认速度: %d%%", motor_action_config_.default_speed_percent);
-    ESP_LOGI(TAG, "  接线修正: swap_lr=%d invert_left=%d invert_right=%d",
-             motor_action_config_.swap_lr, motor_action_config_.invert_left, motor_action_config_.invert_right);
-}
-
-void Application::SetMotorActionConfig(const MotorActionConfig& config) {
-    motor_action_config_ = config;
-    SaveMotorActionConfig();
-}
+// 眼睛模式：只显示动画眼睛
+              
